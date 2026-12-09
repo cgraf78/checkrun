@@ -208,11 +208,25 @@ for duplicated_implementation in [
 
 if automerge_workflow.count("permissions: {}") != 1:
     raise AssertionError("Dependabot auto-merge must deny permissions by default")
+# GitHub no longer starts pull_request_target callers on public repositories,
+# so the caller must react to completed `Tests` runs from the default branch.
+automerge_trigger = (
+    "  workflow_run:\n"
+    "    workflows: [Tests]\n"
+    "    types: [completed]\n"
+)
+if automerge_trigger not in automerge_workflow:
+    raise AssertionError(
+        "Dependabot auto-merge must trigger on completed Tests workflow runs"
+    )
+if "pull_request_target" in automerge_workflow:
+    raise AssertionError(
+        "Dependabot auto-merge must not use the pull_request_target trigger"
+    )
 enable_job = job_block(automerge_workflow, "enable")
 for contract in [
-    "    if: github.event.pull_request.user.login == 'dependabot[bot]'",
     "      contents: write",
-    "      pull-requests: write",
+    "      pull-requests: read",
     (
         "    uses: cgraf78/actions/.github/workflows/dependabot-automerge.yml@"
         f"{actions_sha}"
@@ -220,8 +234,9 @@ for contract in [
 ]:
     if contract not in enable_job:
         raise AssertionError(f"Dependabot auto-merge caller must include {contract}")
-# The pull_request_target trigger carries a write token, so the caller must
-# never grow steps that could check out or run pull-request code.
+# The workflow_run trigger carries a write token from the default branch, so
+# the caller must never grow steps that could download or run code from the
+# completed run; the shared provider owns all merge logic.
 for duplicated_implementation in ["runs-on:", "steps:", "gh pr merge"]:
     if duplicated_implementation in enable_job:
         raise AssertionError(
