@@ -1709,30 +1709,43 @@ _autolint_run_parallel_supervised() {
   if ! set -m 2>/dev/null; then
     return 0
   fi
-  (
-    # Parent monitor mode exists only to create this one private process group.
-    # Disable it in the supervisor so every planner and worker inherits that
-    # validated PGID and one group signal covers the complete descendant tree.
-    set +m
-    # A sourced caller may own an EXIT trap, but this child must publish only its
-    # supervisor lifecycle markers. Replace any inherited EXIT behavior before
-    # installing the anchor-aware handler below.
-    trap - EXIT
-    # shellcheck disable=SC2030 # This reset intentionally belongs only to the supervisor copy.
-    _autolint_cancel_status=0
-    # The EXIT handler publishes completion or the cancellation status, then
-    # holds this exact PID and PGID until the parent releases them, so no
-    # parent signal can reach a reused identity.
-    trap '_autolint_finish_parallel_supervisor "$parent_pid" "$busy_file" "$hold_file" "$exited_file" "$leader_file"' EXIT
-    _autolint_parallel_supervisor \
-      "$gate" "$armed_file" "$hold_file" "$parent_pid" "$jobs" "$plan_dir" "$@"
-  ) </dev/null &
-  leader=$!
+  # On Darwin, Bash can report a child setpgid failure even when its parent
+  # successfully assigned the same group. Bash emits that launch diagnostic
+  # before applying the child's redirections. Quiet only that boundary and
+  # validate the resulting group below as usual. Borrow the child's otherwise
+  # unused stdin to carry the original stderr without taking a caller's FD.
+  {
+    (
+      # Parent monitor mode exists only to create this one private process group.
+      # Disable it in the supervisor so every planner and worker inherits that
+      # validated PGID and one group signal covers the complete descendant tree.
+      set +m
+      # A sourced caller may own an EXIT trap, but this child must publish only its
+      # supervisor lifecycle markers. Replace any inherited EXIT behavior before
+      # installing the anchor-aware handler below.
+      trap - EXIT
+      # shellcheck disable=SC2030 # This reset intentionally belongs only to the supervisor copy.
+      _autolint_cancel_status=0
+      # The EXIT handler publishes completion or the cancellation status, then
+      # holds this exact PID and PGID until the parent releases them, so no
+      # parent signal can reach a reused identity.
+      trap '_autolint_finish_parallel_supervisor "$parent_pid" "$busy_file" "$hold_file" "$exited_file" "$leader_file"' EXIT
+      _autolint_parallel_supervisor \
+        "$gate" "$armed_file" "$hold_file" "$parent_pid" "$jobs" "$plan_dir" "$@"
+    ) 2>&0 </dev/null &
+    leader=$!
+  } 0>&2 2>/dev/null || :
   # `$!` is captured while monitor mode creates the private candidate group.
   # Disable monitor mode immediately afterward, before any fallible marker I/O,
   # so a monitor-off sourcing caller cannot receive an asynchronous `[1]+ Done`
   # notification on an early-return path.
   set +m
+  # If the caller closed stderr, duplicating it skips the launch block. The
+  # empty leader keeps a previous job's `$!` out of the ownership protocol.
+  if [ -z "$leader" ]; then
+    _autolint_restore_monitor "$had_monitor"
+    return 0
+  fi
   # The child needs this exact leader to prove that it still belongs to this
   # parent while holding the PGID. Failure occurs before gate release, so stop
   # and reap only the exact unvalidated child rather than guessing at a group.

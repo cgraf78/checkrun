@@ -581,6 +581,13 @@ case "$mode" in
   monitor)
     set -m
     _autolint_pre_plan() {
+      # The supervisor keeps its usual null stdin, but its own diagnostics
+      # and any extra descriptors inherited from the caller must still work.
+      if IFS= read -r; then
+        return 73
+      fi
+      printf 'supervisor diagnostic\n' >&2
+      printf 'inherited descriptor\n' >&3
       printf 'x\n' >"$1/0.plan"
       printf 'x\n' >"$1/1.plan"
     }
@@ -817,8 +824,15 @@ if [ "$mode" = monitor ]; then
   _autolint_signal_status=0
   _autolint_cancel_status=0
   _autolint_parallel_validated=0
-  _autolint_run_parallel_supervised 2 "$monitor_plan_dir" first.sh second.sh
-  operation_status=$?
+  printf 'caller input\n' >"$root/caller-stdin"
+  {
+    _autolint_run_parallel_supervised 2 "$monitor_plan_dir" first.sh second.sh \
+      2>"$root/supervisor-stderr"
+    operation_status=$?
+    if IFS= read -r caller_input; then
+      printf '%s\n' "$caller_input" >"$root/caller-stdin-after"
+    fi
+  } <"$root/caller-stdin" 3>"$root/supervisor-descriptor"
   rm -rf "$monitor_plan_dir"
 elif [ "$mode" = gate-visible-failure ] ||
   [ "$mode" = gate-visible-failure-signal ]; then
@@ -1439,6 +1453,15 @@ try:
             raise RuntimeError(f"ordered output {stdout.splitlines()!r}, expected {expected_output!r}")
     if "Done" in stderr or any(line.startswith("[") for line in stderr.splitlines()):
         raise RuntimeError(f"job-control notification leaked: {stderr!r}")
+    if scenario == "monitor":
+        for name, expected in (
+            ("supervisor-stderr", "supervisor diagnostic\n"),
+            ("caller-stdin-after", "caller input\n"),
+            ("supervisor-descriptor", "inherited descriptor\n"),
+        ):
+            observed = (root / name).read_text(encoding="ascii")
+            if observed != expected:
+                raise RuntimeError(f"unexpected {name}: {observed!r}")
     if (root / "prior-trap-ran").exists():
         raise RuntimeError("autolint invoked a preexisting caller trap")
     if not direct_signal:
@@ -1825,6 +1848,32 @@ _run_case "anchor never signals a definitively mismatched parent" anchor-mismatc
 _run_case "leader marker failure restores monitor-off caller state" \
   leader-marker-failure
 _run_case "monitor-on caller gets no job notification" monitor
+
+# With stderr closed, the launch cannot borrow it. Keep a previous $! in
+# scope to catch a launch that tries to validate or clean up the wrong child.
+set +e
+# shellcheck disable=SC2016 # This program is evaluated by the selected Bash.
+"$BASH" -c '
+  set -e
+  . "$1"
+  : &
+  wait "$!"
+  for monitor in off on; do
+    [ "$monitor" = off ] || set -m
+    plan_dir="$2/closed-stderr-$monitor"
+    mkdir "$plan_dir"
+    _autolint_run_parallel_supervised 2 "$plan_dir" first.sh second.sh 2>&-
+    [ "$_autolint_parallel_validated" -eq 0 ]
+    [ ! -e "$plan_dir/.supervisor/leader" ]
+    if [[ "$-" == *m* ]]; then actual=on; else actual=off; fi
+    [ "$actual" = "$monitor" ]
+  done
+' _ "$CHECKRUN_TEST_ROOT/lib/checkrun/autolint.sh" "$_fixture_root"
+_closed_stderr_rc=$?
+set -e
+_assert_exit "closed stderr falls back without an owned supervisor and restores monitor mode" \
+  0 "$_closed_stderr_rc"
+
 _run_case "parent-only TERM cancels the registry planner promptly" planner-signal
 _run_case "TERM immediately before leader wait cancels promptly" pre-wait-signal
 _run_case "TERM during trap restoration remains the operation result" \
