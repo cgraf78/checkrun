@@ -826,7 +826,8 @@ if [ "$mode" = monitor ]; then
   _autolint_parallel_validated=0
   printf 'caller input\n' >"$root/caller-stdin"
   {
-    _autolint_run_parallel_supervised 2 "$monitor_plan_dir" first.sh second.sh
+    _autolint_run_parallel_supervised 2 "$monitor_plan_dir" first.sh second.sh \
+      2>"$root/supervisor-stderr"
     operation_status=$?
     if IFS= read -r caller_input; then
       printf '%s\n' "$caller_input" >"$root/caller-stdin-after"
@@ -1453,14 +1454,14 @@ try:
     if "Done" in stderr or any(line.startswith("[") for line in stderr.splitlines()):
         raise RuntimeError(f"job-control notification leaked: {stderr!r}")
     if scenario == "monitor":
-        if stderr != "supervisor diagnostic\n":
-            raise RuntimeError(f"unexpected supervisor stderr: {stderr!r}")
         for name, expected in (
+            ("supervisor-stderr", "supervisor diagnostic\n"),
             ("caller-stdin-after", "caller input\n"),
             ("supervisor-descriptor", "inherited descriptor\n"),
         ):
-            if (root / name).read_text(encoding="ascii") != expected:
-                raise RuntimeError(f"supervisor launch lost {name}")
+            observed = (root / name).read_text(encoding="ascii")
+            if observed != expected:
+                raise RuntimeError(f"unexpected {name}: {observed!r}")
     if (root / "prior-trap-ran").exists():
         raise RuntimeError("autolint invoked a preexisting caller trap")
     if not direct_signal:
