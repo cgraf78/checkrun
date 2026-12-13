@@ -5,10 +5,9 @@ from __future__ import annotations
 
 import argparse
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 
 def load(path: Path) -> dict[str, Any]:
