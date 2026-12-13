@@ -794,6 +794,21 @@ if command -v groff >/dev/null 2>&1; then
   _assert_exit "roff: undefined request fails lint" 1 "$rc"
   _assert_contains "roff: surfaces the native warning" '"source":"groff"' "$output"
   _assert_contains "roff: reports the location of the request" '"line":5' "$output"
+
+  _roff_nojq=$(_mock_bin)
+  for _roff_program in groff preconv troff; do
+    ln -s "$(type -P "$_roff_program")" "$_roff_nojq/$_roff_program"
+  done
+  rc=0
+  # shellcheck disable=SC2016 # This command expands its arguments in the child shell.
+  output=$(PATH="$_roff_nojq" "$BASH" -c '
+    json=0
+    source "$1"
+    _lint_roff "$2"
+  ' bash "$CHECKRUN_REPO_ROOT/lib/checkrun/linters/config.sh" "$_roff_file" 2>&1) || rc=$?
+  _assert_exit "roff: text lint accepts a PATH without jq" 1 "$rc"
+  _assert_contains "roff: text lint reports the native warning without jq" \
+    'example.1:5: warning:' "$output"
 else
   _skip "roff: real validation requires groff"
 fi

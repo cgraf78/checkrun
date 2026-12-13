@@ -108,7 +108,8 @@ _lint_yaml() {
 }
 
 _lint_roff() {
-  local file="$1" out tool_rc diagnostics
+  local file="$1" out tool_rc line found=0
+  local diagnostic='^troff:<standard input>:([0-9]+): (warning|error): (.*)$'
   command -v groff &>/dev/null || return 0
   # Keep safer mode on and suppress rendering. Groff reports undefined
   # requests and even some input errors on stderr while returning zero.
@@ -118,16 +119,19 @@ _lint_roff() {
   [ -n "$out" ] || [ "$tool_rc" -ne 0 ] || return 0
   # Groff can also emit document text via .tm. Only the parser's
   # source-located diagnostics are Checkrun findings.
-  diagnostics=$(printf '%s\n' "$out" | jq -Rrc --arg path "$file" --argjson json "$json" '
-    capture("^troff:<standard input>:(?<line>[0-9]+): (?<severity>warning|error): (?<message>.*)$")
-    | if $json == 1 then
-        {path: $path, line: (.line | tonumber), col: 1, severity, message, source: "groff"}
-      else
-        "\($path):\(.line): \(.severity): \(.message)"
-      end
-  ')
-  if [ -n "$diagnostics" ]; then
-    printf '%s\n' "$diagnostics"
+  while IFS= read -r line; do
+    [[ "$line" =~ $diagnostic ]] || continue
+    found=1
+    if [ "$json" -eq 1 ]; then
+      jq -cn --arg path "$file" --arg line "${BASH_REMATCH[1]}" \
+        --arg severity "${BASH_REMATCH[2]}" --arg message "${BASH_REMATCH[3]}" \
+        '{path: $path, line: ($line | tonumber), col: 1,
+          severity: $severity, message: $message, source: "groff"}'
+    else
+      printf '%s:%s: %s: %s\n' "$file" "${BASH_REMATCH[@]:1:3}"
+    fi
+  done <<<"$out"
+  if [ "$found" -eq 1 ]; then
     return 1
   fi
   if [ "$tool_rc" -ne 0 ]; then
