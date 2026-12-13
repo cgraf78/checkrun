@@ -53,8 +53,13 @@ references without resolving them.
 .B plan --json [--phase format|lint] FILE...
 Emit formatter and linter execution plans without running tools.
 .TP
-.B explain [--json] FILE...
+.B explain [--json] [--availability] FILE...
 Explain formatter, linter, and schema policy for paths.
+With
+.BR --availability ,
+also report local executable lookup for selected tools, including spelling
+and schema steps. Ignored or ineligible steps remain in the existing skipped
+list and are not probed.
 .TP
 .B schema refresh [--check] [--association NAME] [--timeout SECONDS]
 Refresh pinned public schema payloads from association sources, and vendor
@@ -68,10 +73,14 @@ limits the refresh to one exact policy name, and
 .B --timeout
 sets the per-source fetch timeout in seconds (default 20).
 .TP
-.B verify [--json] [--tool TOOL] [PATH...]
+.B verify [--json] [--availability] [--tool TOOL] [PATH...]
 Run explicit project verification checks selected from the changed-file scope.
 On SIGHUP, SIGINT, or SIGTERM, stop the active analyzer and its process group
 and exit with 128 plus the signal number.
+With
+.BR --availability ,
+report eligible targets and local executable lookup without running the checks.
+An unavailable optional tool still exits successfully in normal verification.
 .TP
 .B format
 or
@@ -84,6 +93,50 @@ Run the autolint compatibility entry point.
 .B check
 Alias for
 .BR lint .
+.SH AVAILABILITY REPORTS
+Availability uses the current process's
+.B PATH
+and working directory. Compare from the same environment as the caller being
+diagnosed. The report does not run a tool or its version-manager shim, so it
+does not verify versions, subcommands, optional features, or tool dependencies.
+The reported paths preserve symlinks.
+.PP
+The JSON availability object has a
+.B status
+of
+.BR available ,
+.BR unavailable ,
+.BR unknown ,
+or
+.BR not-applicable ,
+a machine-readable
+.B reason
+(null when available), and an
+.B executables
+array of objects with
+.B name
+and
+.B path
+(null when the name does not resolve).
+.B unknown
+indicates that an adapter-specific lookup or runtime feature probe is needed.
+.B not-applicable
+means no project or file meets a verify tool's eligibility requirements.
+.PP
+.B explain --availability --json
+adds availability to each selected tool and includes spelling and schema
+steps under
+.BR lint.crossCuttingTools .
+.B verify --availability --json
+returns a version 1 object with a
+.B tools
+array. Each record contains the tool name, its eligible
+.BR targets ,
+and its
+.BR availability .
+Without
+.BR --availability ,
+the explain JSON shape and verify diagnostic JSONL output are unchanged.
 .SH ENVIRONMENT
 .TP
 .B CHECKRUN_CONFIG_DIR

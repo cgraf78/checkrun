@@ -238,6 +238,98 @@ assert item["format"]["ignored"] is False
 '
 _assert_exit "explain: reports python formatter and linter" 0 "$?"
 
+echo "=== checkrun: opt-in local availability ==="
+_availability_root=$(_tmpdir)
+_availability_root=$(cd "$_availability_root" && pwd -P)
+_availability_bin="$_availability_root/tools"
+_availability_marker="$_availability_root/ruff-ran"
+mkdir "$_availability_bin"
+ln -s "$(command -v bash)" "$_availability_bin/bash"
+printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$_availability_marker" >"$_availability_bin/ruff"
+chmod +x "$_availability_bin/ruff"
+output=$(
+  cd "$_availability_root" || exit
+  PATH=tools CHECKRUN_CONFIG_DIR="$_cfg" \
+    "$CHECKRUN" explain --availability --json "$_td/keep.py" "$_td/skip.py" 2>&1
+)
+_assert_exit "explain availability: relative PATH exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import os
+import sys
+
+keep, skip = json.load(sys.stdin)
+ruff = {"name": "ruff", "path": os.path.abspath(sys.argv[1])}
+for phase in ("format", "lint"):
+    report = keep[phase]["tools"][0]["availability"]
+    assert report["status"] == "available"
+    assert report["executables"] == [ruff]
+assert not skip["format"]["tools"]
+assert skip["format"]["skipped"][0]["reason"] == "phase-ignore"
+assert "availability" not in skip["format"]["skipped"][0]
+assert {tool["tool"] for tool in keep["lint"]["crossCuttingTools"]} == {"typos", "schema-lint"}
+' "$_availability_bin/ruff"
+_assert_exit "explain availability: effective PATH, ignores, cross-cutting tools" 0 "$?"
+_assert_file_missing "explain availability: never executes a selected binary" "$_availability_marker"
+
+ln -s ruff "$_availability_bin/tmux"
+touch "$_td/tmux.conf"
+output=$(PATH="$_availability_bin" CHECKRUN_CONFIG_DIR="$_cfg" \
+  "$CHECKRUN" explain --availability --json "$_td/tmux.conf" 2>&1)
+_assert_exit "explain availability: unprobed runtime features exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+report = json.load(sys.stdin)[0]["lint"]["tools"][0]["availability"]
+assert report["status"] == "unknown"
+assert report["reason"] == "runtime-probe-required"
+assert report["executables"] == [{"name": "tmux", "path": sys.argv[1]}]
+' "$_availability_bin/tmux"
+_assert_exit "explain availability: does not resolve away shims or claim flag support" 0 "$?"
+_assert_file_missing "explain availability: never executes an adapter feature probe" "$_availability_marker"
+
+chmod -x "$_availability_bin/ruff"
+output=$(PATH="$_availability_bin" CHECKRUN_CONFIG_DIR="$_cfg" \
+  "$CHECKRUN" explain --availability --json "$_td/keep.py" 2>&1)
+_assert_exit "explain availability: missing executable exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+tool = json.load(sys.stdin)[0]["lint"]["tools"][0]["availability"]
+assert tool["status"] == "unavailable"
+assert tool["reason"] == "missing-executable"
+assert tool["executables"] == [{"name": "ruff", "path": None}]
+'
+_assert_exit "explain availability: non-executable file does not resolve" 0 "$?"
+
+_availability_registry="$_availability_root/registry.json"
+python3 -c '
+import json
+import sys
+
+with open(sys.argv[1], encoding="utf-8") as registry_file:
+    registry = json.load(registry_file)
+next(s for s in registry["selectors"] if s["id"] == "python")["lint"][0]["tool"] = " "
+json.dump(registry, sys.stdout)
+' "$CHECKRUN_REPO_ROOT/share/checkrun/registry.json" >"$_availability_registry"
+output=$(CHECKRUN_REGISTRY="$_availability_registry" CHECKRUN_CONFIG_DIR="$_cfg" \
+  "$CHECKRUN" explain --availability --json "$_td/keep.py" 2>&1)
+_assert_exit "explain availability: custom registry with a blank tool label exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+report = json.load(sys.stdin)[0]["lint"]["tools"][0]["availability"]
+assert report == {"status": "unknown", "reason": "adapter-specific-lookup", "executables": []}
+'
+_assert_exit "explain availability: blank tool label has no implied executable" 0 "$?"
+
+output=$(CHECKRUN_CONFIG_DIR="$_cfg" "$CHECKRUN" explain --json "$_td/keep.py")
+_assert_not_contains "default explain: omits availability metadata" '"availability"' "$output"
+_assert_not_contains "default explain: omits cross-cutting tools" '"crossCuttingTools"' "$output"
+
 output=$(CHECKRUN_CONFIG_DIR="$_cfg" "$CHECKRUN" explain --json "$_td/skip.py" 2>&1)
 rc=$?
 _assert_exit "explain: ignored format exits 0" 0 "$rc"

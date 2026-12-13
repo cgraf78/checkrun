@@ -24,11 +24,10 @@ import os
 import re
 import stat
 import sys
+import tomllib
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any
-
-import tomllib
 
 _MODULE_DIR = Path(__file__).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
@@ -1173,8 +1172,28 @@ def editor_metadata(registry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def explain_items(registry: dict[str, Any], files: list[str]) -> list[dict[str, Any]]:
+def explain_items(
+    registry: dict[str, Any], files: list[str], *, availability: bool = False
+) -> list[dict[str, Any]]:
     """Return the public JSON payload used by `checkrun explain --json`."""
+
+    lookup = None
+    if availability:
+        from availability import Lookup
+
+        lookup = Lookup()
+
+    def tools(steps: list[dict[str, Any]], *, include_phase: bool = False) -> list[dict[str, Any]]:
+        """Project selected steps without changing the execution plan."""
+        result = []
+        for step in steps:
+            tool = {"tool": step["tool"], "adapter": step["adapter"], "config": step.get("config")}
+            if include_phase:
+                tool["phase"] = step["phase"]
+            if lookup is not None:
+                tool["availability"] = lookup.adapter(step["tool"], step["adapter"])
+            result.append(tool)
+        return result
 
     items = []
     schema_context = _load_schema_policy(prepare_matches=True)
@@ -1197,14 +1216,7 @@ def explain_items(registry: dict[str, Any], files: list[str]) -> list[dict[str, 
                     "ignored": fmt["ignored"],
                     "ignore": fmt["ignore"],
                     "skipped": fmt["skipped"],
-                    "tools": [
-                        {
-                            "tool": step["tool"],
-                            "adapter": step["adapter"],
-                            "config": step.get("config"),
-                        }
-                        for step in fmt["steps"]
-                    ],
+                    "tools": tools(fmt["steps"]),
                     "configDir": fmt["configDir"],
                 },
                 "lint": {
@@ -1212,25 +1224,24 @@ def explain_items(registry: dict[str, Any], files: list[str]) -> list[dict[str, 
                     "ignore": lint["ignore"],
                     "phases": lint["phases"],
                     "skipped": lint["skipped"],
-                    "tools": [
-                        {
-                            "tool": step["tool"],
-                            "adapter": step["adapter"],
-                            "phase": step["phase"],
-                            "config": step.get("config"),
-                        }
-                        for step in lint["steps"]
-                        if step["phase"] in {"lint", "tool"}
-                    ],
+                    "tools": tools(
+                        [step for step in lint["steps"] if step["phase"] in {"lint", "tool"}],
+                        include_phase=True,
+                    ),
                     "schemas": lint["schemas"],
                     "configDir": lint["configDir"],
                 },
             }
         )
+        if lookup is not None:
+            items[-1]["lint"]["crossCuttingTools"] = tools(
+                [step for step in lint["steps"] if step["phase"] in {"spell", "schema"}],
+                include_phase=True,
+            )
     return items
 
 
-def _print_human(items: list[dict[str, Any]]) -> None:
+def _print_human(items: list[dict[str, Any]], *, availability: bool = False) -> None:
     for item in items:
         print(item["path"])
         print(f"  exists: {str(item['exists']).lower()}")
@@ -1253,6 +1264,18 @@ def _print_human(items: list[dict[str, Any]]) -> None:
             )
             print(f"  lint tools: {tools}")
             print(f"  schemas: {schema_names}")
+        if availability:
+            from availability import describe
+
+            for phase, tool_list in (
+                ("format", fmt["tools"]),
+                ("lint", lint["tools"] + lint["crossCuttingTools"]),
+            ):
+                for tool in tool_list:
+                    print(
+                        f"  {tool.get('phase', phase)} {tool['tool']}: "
+                        f"{describe(tool['availability'])}"
+                    )
 
 
 def _shell_plan_items(
@@ -1430,6 +1453,9 @@ def main(argv: list[str] | None = None) -> int:
 
     explain_parser = subparsers.add_parser("explain")
     explain_parser.add_argument("--json", action="store_true", help="emit JSON")
+    explain_parser.add_argument(
+        "--availability", action="store_true", help="report local executable availability"
+    )
     explain_parser.add_argument("files", nargs="*")
 
     plan_parser = subparsers.add_parser("plan")
@@ -1488,11 +1514,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "explain":
         if not args.files:
             parser.error("at least one file is required")
-        items = explain_items(registry, args.files)
+        items = explain_items(registry, args.files, availability=args.availability)
         if args.json:
             print(json.dumps(items, separators=(",", ":"), sort_keys=True))
         else:
-            _print_human(items)
+            _print_human(items, availability=args.availability)
         return 0
     if args.command == "plan":
         if not args.json:

@@ -24,6 +24,7 @@ from pathlib import Path
 from typing import Any
 
 import registry as tooling_registry
+from availability import Availability, Lookup, describe
 
 _DEFAULT_PATHS = ["."]
 _SKIP_WALK_DIRS = {
@@ -138,6 +139,9 @@ class VerifyTool:
     name: str
     discover: Callable[[list[str]], list[Path]]
     run: Callable[[list[Path], bool], int]
+    executables: tuple[str, ...]
+    runtime_probe: Callable[[], bool] | None = None
+    eligible: Callable[[Path], bool] | None = None
 
 
 def _abs(path: str) -> Path:
@@ -647,6 +651,11 @@ def _clang_tidy_args(file: Path) -> list[str] | None:
     return args
 
 
+def _clang_tidy_eligible(file: Path) -> bool:
+    """Apply the same compilation metadata gate as the analyzer."""
+    return _clang_tidy_args(file) is not None
+
+
 def _parse_clang_tidy_text(file: Path, output: str) -> list[dict[str, Any]]:
     diagnostics: list[dict[str, Any]] = []
     path_text = str(file)
@@ -956,12 +965,7 @@ def _run_project_tool(
     return rc
 
 
-def run_golangci_lint(modules: list[Path], *, json_mode: bool) -> int:
-    if not modules:
-        return 0
-    if shutil.which("golangci-lint") is None:
-        return 0
-
+def run_golangci_lint(modules: list[Path], json_mode: bool) -> int:
     return _run_project_tool(
         modules,
         human_command=lambda module: ["golangci-lint", "run", *_golangci_config(module), "./..."],
@@ -979,21 +983,17 @@ def run_golangci_lint(modules: list[Path], *, json_mode: bool) -> int:
     )
 
 
-def run_cargo_clippy(projects: list[Path], *, json_mode: bool) -> int:
-    if not projects:
-        return 0
-    if shutil.which("cargo") is None:
-        return 0
-    if (
+def _probe_cargo_clippy() -> bool:
+    """Cargo alone does not prove that the active toolchain supplies Clippy."""
+    return (
         _run_command(
-            ["cargo", "clippy", "--version"],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
+            ["cargo", "clippy", "--version"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
         ).returncode
-        != 0
-    ):
-        return 0
+        == 0
+    )
 
+
+def run_cargo_clippy(projects: list[Path], json_mode: bool) -> int:
     def human_command(project: Path) -> list[str]:
         return [
             "cargo",
@@ -1030,12 +1030,7 @@ def run_cargo_clippy(projects: list[Path], *, json_mode: bool) -> int:
     )
 
 
-def run_clang_tidy(files: list[Path], *, json_mode: bool) -> int:
-    if not files:
-        return 0
-    if shutil.which("clang-tidy") is None:
-        return 0
-
+def run_clang_tidy(files: list[Path], json_mode: bool) -> int:
     rc = 0
     for file in files:
         args = _clang_tidy_args(file)
@@ -1069,12 +1064,7 @@ def run_clang_tidy(files: list[Path], *, json_mode: bool) -> int:
     return rc
 
 
-def run_govulncheck(modules: list[Path], *, json_mode: bool) -> int:
-    if not modules:
-        return 0
-    if shutil.which("govulncheck") is None:
-        return 0
-
+def run_govulncheck(modules: list[Path], json_mode: bool) -> int:
     return _run_project_tool(
         modules,
         human_command=["govulncheck", "./..."],
@@ -1086,15 +1076,7 @@ def run_govulncheck(modules: list[Path], *, json_mode: bool) -> int:
     )
 
 
-def run_cargo_audit(projects: list[Path], *, json_mode: bool) -> int:
-    if not projects:
-        return 0
-    # Cargo discovers external subcommands through `cargo-*` binaries, but the
-    # stable user/tool interface is `cargo audit`. Check both names so missing
-    # cargo-audit remains a quiet optional-backend skip instead of a Cargo error.
-    if shutil.which("cargo") is None or shutil.which("cargo-audit") is None:
-        return 0
-
+def run_cargo_audit(projects: list[Path], json_mode: bool) -> int:
     return _run_project_tool(
         projects,
         human_command=["cargo", "audit"],
@@ -1106,35 +1088,26 @@ def run_cargo_audit(projects: list[Path], *, json_mode: bool) -> int:
     )
 
 
-def _run_cargo_audit(projects: list[Path], json_mode: bool) -> int:
-    return run_cargo_audit(projects, json_mode=json_mode)
-
-
-def _run_cargo_clippy(projects: list[Path], json_mode: bool) -> int:
-    return run_cargo_clippy(projects, json_mode=json_mode)
-
-
-def _run_clang_tidy(files: list[Path], json_mode: bool) -> int:
-    return run_clang_tidy(files, json_mode=json_mode)
-
-
-def _run_golangci_lint(modules: list[Path], json_mode: bool) -> int:
-    return run_golangci_lint(modules, json_mode=json_mode)
-
-
-def _run_govulncheck(modules: list[Path], json_mode: bool) -> int:
-    return run_govulncheck(modules, json_mode=json_mode)
-
-
 # Keep the public tool names, default verify set, discovery, and dispatch in one
 # contract. Broad analyzers are easy to add incrementally, and this prevents a
 # future tool from being advertised but silently omitted from automatic verify.
 VERIFY_TOOLS = (
-    VerifyTool("cargo-audit", discover_cargo_audit_projects, _run_cargo_audit),
-    VerifyTool("cargo-clippy", discover_cargo_projects, _run_cargo_clippy),
-    VerifyTool("clang-tidy", discover_cpp_files, _run_clang_tidy),
-    VerifyTool("golangci-lint", discover_go_modules, _run_golangci_lint),
-    VerifyTool("govulncheck", discover_go_modules, _run_govulncheck),
+    # Cargo discovers cargo-audit as an external subcommand at runtime.
+    VerifyTool(
+        "cargo-audit", discover_cargo_audit_projects, run_cargo_audit, ("cargo", "cargo-audit")
+    ),
+    VerifyTool(
+        "cargo-clippy", discover_cargo_projects, run_cargo_clippy, ("cargo",), _probe_cargo_clippy
+    ),
+    VerifyTool(
+        "clang-tidy",
+        discover_cpp_files,
+        run_clang_tidy,
+        ("clang-tidy",),
+        eligible=_clang_tidy_eligible,
+    ),
+    VerifyTool("golangci-lint", discover_go_modules, run_golangci_lint, ("golangci-lint",)),
+    VerifyTool("govulncheck", discover_go_modules, run_govulncheck, ("govulncheck",)),
 )
 VERIFY_TOOL_NAMES = [tool.name for tool in VERIFY_TOOLS]
 
@@ -1146,12 +1119,40 @@ def _selected_tools(names: list[str] | None) -> list[VerifyTool]:
     return [tool for tool in VERIFY_TOOLS if tool.name in selected]
 
 
+def _availability(tools: list[VerifyTool], paths: list[str], *, json_mode: bool) -> None:
+    """Report scopes and executable lookup without invoking an analyzer or shim."""
+    lookup = Lookup()
+    rows = []
+    for tool in tools:
+        targets = tool.discover(paths)
+        if tool.eligible is not None:
+            targets = [target for target in targets if tool.eligible(target)]
+        if targets:
+            report = lookup.report(tool.executables, runtime_probe=tool.runtime_probe is not None)
+        else:
+            report = Availability(
+                status="not-applicable", reason="no-eligible-targets", executables=[]
+            )
+        rows.append(
+            {"tool": tool.name, "targets": [str(p) for p in targets], "availability": report}
+        )
+        if not json_mode:
+            print(f"{tool.name}: {describe(report)}")
+            for target in targets:
+                print(f"  {target}")
+    if json_mode:
+        print(json.dumps({"version": 1, "tools": rows}, separators=(",", ":"), sort_keys=True))
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="checkrun verify",
         description="Run explicit project verification checks.",
     )
     parser.add_argument("--json", action="store_true", help="emit unified JSON diagnostics")
+    parser.add_argument(
+        "--availability", action="store_true", help="report eligible targets and local executables"
+    )
     parser.add_argument(
         "--tool",
         action="append",
@@ -1161,10 +1162,20 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("paths", nargs="*", help="files or directories to verify")
     args = parser.parse_args(argv)
 
-    rc = 0
     paths = args.paths or _DEFAULT_PATHS
-    for tool in _selected_tools(args.tool):
-        rc = _merge_rc(rc, tool.run(tool.discover(paths), args.json))
+    tools = _selected_tools(args.tool)
+    if args.availability:
+        _availability(tools, paths, json_mode=args.json)
+        return 0
+
+    rc = 0
+    for tool in tools:
+        targets = tool.discover(paths)
+        if not targets or any(shutil.which(name) is None for name in tool.executables):
+            continue
+        if tool.runtime_probe is not None and not tool.runtime_probe():
+            continue
+        rc = _merge_rc(rc, tool.run(targets, args.json))
     return rc
 
 
