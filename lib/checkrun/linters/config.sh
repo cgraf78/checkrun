@@ -109,7 +109,8 @@ _lint_yaml() {
 
 _lint_roff() {
   local file="$1" out tool_rc line found=0
-  local diagnostic='^troff:<standard input>:([0-9]+): (warning|error): (.*)$'
+  # Groff 1.22 adds a space before the input label. Newer versions omit it.
+  local diagnostic='^troff:[[:blank:]]*<standard input>:([0-9]+): (warning|error): (.*)$'
   command -v groff &>/dev/null || return 0
   # Keep safer mode on and suppress rendering. Groff reports undefined
   # requests and even some input errors on stderr while returning zero.
