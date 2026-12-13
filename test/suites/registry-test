@@ -197,6 +197,25 @@ binary = tmp / "registry-test-binary"
 binary.write_bytes(b"\0\1\2")
 assert registry_mod.plan(registry, [str(binary)])["files"][0]["filetype"] is None
 
+binary_yaml = tmp / "binary.yaml"
+binary_yaml.write_bytes(b"\0\1\2")
+utf16 = tmp / "utf16.txt"
+utf16.write_text("Text with a byte-order mark.", encoding="utf-16")
+empty = tmp / "empty.txt"
+empty.touch()
+binary_plan = registry_mod.plan(
+    registry, [str(binary), str(binary_yaml), str(utf16), str(empty)], "lint"
+)["files"]
+for item in binary_plan[:2]:
+    assert all(step["phase"] != "spell" for step in item["lint"]["steps"]), item
+    assert any(
+        step["phase"] == "spell" and step["reason"] == "binary-file"
+        for step in item["lint"]["skipped"]
+    ), item
+assert any(step["phase"] == "lint" for step in binary_plan[1]["lint"]["steps"])
+for item in binary_plan[2:]:
+    assert any(step["phase"] == "spell" for step in item["lint"]["steps"]), item
+
 try:
     registry_mod.plan(registry, [str(root / "README.md")], "spell")
 except registry_mod.RegistryError as error:
