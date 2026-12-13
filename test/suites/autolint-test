@@ -2172,6 +2172,13 @@ set -e
 _assert_exit "typos: --fix maps to --write-changes" 0 "$rc"
 _assert_contains "typos: --write-changes passed" "--write-changes" "$output"
 
+_typos_binary="$_td/fixture.gif"
+printf 'GIF89a\000word\000' >"$_typos_binary"
+output=$(PATH="$_typos_mock:$PATH" CHECKRUN_CONFIG_DIR=/nonexistent \
+  "$AUTOLINT" --fix "$_typos_binary" "$_td/typo.txt" 2>&1)
+_assert_not_contains "typos: --fix never hands a binary asset to Typos" "fixture.gif" "$output"
+_assert_contains_path_arg "typos: --fix still checks text in a mixed batch" "" "$_td/typo.txt" "$output"
+
 _typos_cfg_dir=$(_tmpdir)
 cat >"$_typos_cfg_dir/typos.toml" <<'EOF'
 [default]

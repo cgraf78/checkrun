@@ -417,6 +417,8 @@ skip every lint phase, `spell-ignore` to skip only `typos`, `schema-ignore` to
 skip only schema validation, and `tool-ignore` to skip only the language- or
 filetype-specific backend linter. This lets vendored config data avoid
 formatting or spelling churn while still receiving structural validation.
+Checkrun skips spelling for files with a binary prefix, including when applying
+lint fixes.
 
 Schema association policy defaults to `associations.json` in the Checkrun
 config root. Set `CHECKRUN_SCHEMA_ASSOCIATIONS` to point at a different policy

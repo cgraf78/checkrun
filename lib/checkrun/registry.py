@@ -581,13 +581,26 @@ def _same_resolved_path(left: Path, right: Path) -> bool:
         return True
 
 
-def _is_text(path: Path) -> bool:
+def _read_prefix(path: Path) -> bytes | None:
+    """Read the bounded prefix used for shebang and binary detection."""
     try:
         with path.open("rb") as file:
-            chunk = file.read(1024)
+            return file.read(1024)
     except OSError:
+        return None
+
+
+def _has_binary_prefix(path: Path) -> bool:
+    """Detect common binary files without reading the whole file."""
+    chunk = _read_prefix(path)
+    if chunk is None:
+        # Leave I/O errors to the adapter so they surface as tool failures.
         return False
-    return b"\0" not in chunk
+    if chunk.startswith((b"\xff\xfe\0\0", b"\0\0\xfe\xff")):
+        return True
+    # Typos recognizes UTF-16 with a byte-order mark. Its zero bytes don't
+    # indicate a binary asset.
+    return b"\0" in chunk and not chunk.startswith((b"\xff\xfe", b"\xfe\xff"))
 
 
 def _infer_filetype(path: Path, registry: dict[str, Any]) -> str | None:
@@ -619,7 +632,10 @@ def _infer_filetype(path: Path, registry: dict[str, Any]) -> str | None:
     # Shebang probing is intentionally last and text-only. Extensionless binary
     # files should remain unknown without leaking null bytes or warnings through
     # shell command substitution in hook paths.
-    if ext or not path.is_file() or not _is_text(path):
+    if ext or not path.is_file():
+        return None
+    chunk = _read_prefix(path)
+    if chunk is None or b"\0" in chunk:
         return None
     try:
         first = path.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
@@ -1053,6 +1069,10 @@ def _plan_file(
                     skipped.append(_skipped_record(step, "lint-ignore", ignore=lint_ignore))
                 elif step["phase"] == "spell" and spell_ignore["ignored"]:
                     skipped.append(_skipped_record(step, "phase-ignore", ignore=spell_ignore))
+                elif step["phase"] == "spell" and _has_binary_prefix(path):
+                    # Typos scans binaries when passed explicit paths, even in
+                    # write mode. Leave discovery of other lint phases alone.
+                    skipped.append(_skipped_record(step, "binary-file"))
                 elif step["phase"] == "schema" and schema_ignore["ignored"]:
                     skipped.append(_skipped_record(step, "phase-ignore", ignore=schema_ignore))
                 elif step["phase"] in {"lint", "tool"} and tool_ignore["ignored"]:
