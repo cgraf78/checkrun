@@ -68,7 +68,20 @@ TMUX_LINT
   _assert_exit "tmux.conf: invalid config fails without a tmux server" 1 "$rc"
   _assert_contains_path_arg_suffix "tmux.conf: invalid config reports its exact path and error" \
     "" "$_tmux_lint_file" ":1: unknown command: invalid-checkrun-tmux-command" "$output"
-  _assert_eq "tmux.conf: both dry-runs used private sockets" 2 \
+  _tmux_fragment_dir="$_tmux_lint_dir/home/.config/tmux/conf.d"
+  mkdir -p "$_tmux_fragment_dir"
+  _tmux_fragment="$_tmux_fragment_dir/50-fragment.conf"
+  cp "$_tmux_lint_file" "$_tmux_fragment"
+  set +e
+  output=$("${_tmux_lint_env[@]}" "$AUTOLINT" --json "$_tmux_fragment" 2>&1)
+  rc=$?
+  set -e
+  _assert_exit "tmux fragment: invalid config fails" 1 "$rc"
+  _assert_contains "tmux fragment: diagnostic identifies its own file" \
+    '"source":"tmux"' "$output"
+  _assert_contains "tmux fragment: diagnostic identifies the fragment path" \
+    "50-fragment.conf" "$output"
+  _assert_eq "tmux.conf: all dry-runs used private sockets" 3 \
     "$(wc -l <"$_tmux_socket_log" | tr -d '[:space:]')"
   while IFS= read -r _tmux_lint_socket; do
     if [[ -e ${_tmux_lint_socket%/*} ]]; then

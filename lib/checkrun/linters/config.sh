@@ -75,6 +75,71 @@ _lint_git_config() {
   _lint_text_command "git config" "$file" git config --file "$file" --list
 }
 
+_lint_yaml() {
+  local file="$1" out tool_rc diagnostics
+  command -v yamllint &>/dev/null || return 0
+  # yamlfmt owns layout. Opt into duplicate keys alongside parser errors
+  # without loading yamllint's default style or YAML 1.1 truthiness rules.
+  # Stdin gives the diagnostic a stable label even for paths with newlines.
+  out=$(yamllint -d '{rules: {key-duplicates: enable}}' -f parsable - 2>&1 <"$file")
+  tool_rc=$?
+  [ "$tool_rc" -eq 0 ] && return 0
+  if [ "$json" -ne 1 ]; then
+    printf '%s\n' "${out:-yamllint could not check the file}" | while IFS= read -r line; do
+      printf '%s:%s\n' "$file" "${line#stdin:}"
+    done
+  elif [ "$tool_rc" -eq 1 ]; then
+    diagnostics=$(printf '%s\n' "$out" | jq -Rc --arg path "$file" '
+      capture("^stdin:(?<line>[0-9]+):(?<col>[0-9]+): \\[(?<severity>[^]]+)\\] (?<message>.*) \\((?<code>[^()]+)\\)$")
+      | {path: $path, line: (.line | tonumber), col: (.col | tonumber),
+         severity, message, code, source: "yamllint"}
+    ')
+    if [ -n "$diagnostics" ]; then
+      printf '%s\n' "$diagnostics"
+    else
+      _emit_synth_error "$file" "yamllint failed without a recognized diagnostic" yamllint
+      return 2
+    fi
+  else
+    _emit_synth_error "$file" "yamllint could not check the file" yamllint
+  fi
+  [ "$tool_rc" -eq 1 ] && return 1
+  return 2
+}
+
+_lint_roff() {
+  local file="$1" out tool_rc diagnostics
+  command -v groff &>/dev/null || return 0
+  # Keep safer mode on and suppress rendering. Groff reports undefined
+  # requests and even some input errors on stderr while returning zero.
+  # preconv keeps valid UTF-8 from being interpreted in the C locale.
+  out=$(LC_ALL=C groff -S -k -Tutf8 -z -ww -man 2>&1 <"$file")
+  tool_rc=$?
+  [ -n "$out" ] || [ "$tool_rc" -ne 0 ] || return 0
+  # Groff can also emit document text via .tm. Only the parser's
+  # source-located diagnostics are Checkrun findings.
+  diagnostics=$(printf '%s\n' "$out" | jq -Rrc --arg path "$file" --argjson json "$json" '
+    capture("^troff:<standard input>:(?<line>[0-9]+): (?<severity>warning|error): (?<message>.*)$")
+    | if $json == 1 then
+        {path: $path, line: (.line | tonumber), col: 1, severity, message, source: "groff"}
+      else
+        "\($path):\(.line): \(.severity): \(.message)"
+      end
+  ')
+  if [ -n "$diagnostics" ]; then
+    printf '%s\n' "$diagnostics"
+    return 1
+  fi
+  if [ "$tool_rc" -ne 0 ]; then
+    if [ "$json" -eq 1 ]; then
+      _emit_synth_error "$file" "groff could not check the file" groff
+    else
+      printf '%s: groff could not check the file\n' "$file"
+    fi
+    return 2
+  fi
+}
+
 # Memoize the resolved editorconfig-checker binary per shell process. The probe
 # walks every PATH entry and runs `--version` on every candidate, which is
 # noticeable when the same shell lints many files. The sentinel "__none__"

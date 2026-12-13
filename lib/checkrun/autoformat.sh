@@ -35,8 +35,8 @@ _autoformat_usage() {
     "  Python:    .py" \
     "  Ruby:      .rb" \
     "  Rust:      .rs" \
-    "  Shell:     .sh, .bash, .zsh, extensionless files with a shell shebang, .bashrc, .zshrc, .profile, .envrc" \
-    "  Web/data:  .css, .scss, .less, .js, .jsx, .ts, .tsx, .json, .jsonc, .html, .htm" \
+    "  Shell:     .sh, .bash, .zsh, .fish, extensionless files with a shell shebang, .bashrc, .zshrc, .profile, .envrc" \
+    "  Web/data:  .css, .scss, .less, .js, .cjs, .mjs, .jsx, .ts, .cts, .mts, .tsx, .json, .jsonc, .html, .htm" \
     "" \
     "Options:" \
     "  -h, --help  Show this help and exit."
@@ -406,6 +406,11 @@ _format_yamlfmt() {
   _run_fmt yamlfmt ${args[@]+"${args[@]}"} "$file"
 }
 
+_format_fish() {
+  command -v fish_indent &>/dev/null || return 0
+  _run_fmt fish_indent --write "$1"
+}
+
 _format_rumdl() {
   local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" args=()
   command -v rumdl &>/dev/null || return 0
@@ -435,6 +440,7 @@ _format_dispatch() {
     clang-format) _format_clang "$file" "$dir" "$config_source" "$config_path" ;;
     cmake-format) _format_cmake "$file" "$dir" "$config_source" "$config_path" ;;
     dockerfmt) _format_dockerfmt "$file" "$dir" "$config_source" "$config_path" ;;
+    fish-indent) _format_fish "$file" ;;
     gofumpt) _format_gofumpt "$file" "$dir" "$config_source" "$config_path" ;;
     goimports) _format_goimports "$file" "$dir" "$config_source" "$config_path" ;;
     google-java-format) _format_java "$file" "$dir" "$config_source" "$config_path" ;;

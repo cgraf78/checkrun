@@ -74,6 +74,18 @@ jobs:
           set -euo pipefail
           test -x "${CI_TMUX_PINNED_BIN:?missing shared tmux build}"
           test/suites/tmux-lint-test
+      - name: Run other native adapter regressions
+        if: matrix.name == 'Ubuntu'
+        shell: bash
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fish groff yamllint
+          fish --version
+          fish_indent --version
+          groff --version
+          yamllint --version
+          test/suites/checkrun-cli-test
 
   actions-sync:
     name: cgraf78/actions sync

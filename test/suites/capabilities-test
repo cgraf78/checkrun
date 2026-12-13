@@ -98,7 +98,7 @@ assert data["version"] == 1
 assert "sley" not in data
 assert [item["tool"] for item in selectors["c-family"]["lint"]] == ["clang-tidy"]
 assert selectors["c-family"]["lint"][0]["requiresConfigMatch"] is True
-assert [item["tool"] for item in selectors["yaml"]["lint"]] == ["actionlint", "zizmor"]
+assert [item["tool"] for item in selectors["yaml"]["lint"]] == ["yamllint", "actionlint", "zizmor"]
 '
 _assert_exit "registry: emits raw registry data" 0 "$?"
 

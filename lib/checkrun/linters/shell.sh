@@ -3,7 +3,16 @@
 # Shell-family lint adapters.
 #
 # Adapter helpers read the current invocation's dynamically scoped `json` flag.
-
+_lint_fish() {
+  command -v fish &>/dev/null || return 0
+  local rc=0
+  _lint_text_command fish "$1" fish --no-config --no-execute "$1" || rc=$?
+  # Fish uses 127 for parser findings. Checkrun reserves it for a missing tool.
+  if [ "$rc" -eq 127 ]; then
+    return 1
+  fi
+  return "$rc"
+}
 # Fallback shellcheckrc path already warned about this process. The
 # translator below only maps `disable=` to `-e`; anything else is reported
 # once per process for the active fallback path (single-slot record, so
