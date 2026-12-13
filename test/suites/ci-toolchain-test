@@ -137,6 +137,8 @@ for contract in [
     "runner: macos-15",
     "CI_TMUX_PINNED_BIN:?",
     "test/suites/tmux-lint-test",
+    "apt-get install -y --no-install-recommends fish groff yamllint",
+    "test/suites/checkrun-cli-test",
 ]:
     if contract not in tmux_lint_job:
         raise AssertionError(f"headless tmux lint job is missing {contract!r}")

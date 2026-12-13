@@ -369,7 +369,7 @@ import sys
 item = json.load(sys.stdin)[0]
 assert item["filetype"] == "yaml"
 assert [tool["tool"] for tool in item["format"]["tools"]] == ["yamlfmt"]
-assert item["lint"]["tools"] == []
+assert [tool["tool"] for tool in item["lint"]["tools"]] == ["yamllint"]
 assert [step["tool"] for step in item["lint"]["skipped"]] == ["actionlint", "zizmor"]
 assert all(step["reason"] == "path-pattern" for step in item["lint"]["skipped"])
 	'
@@ -384,7 +384,7 @@ import sys
 
 item = json.load(sys.stdin)[0]
 assert item["filetype"] == "yaml"
-assert [tool["tool"] for tool in item["lint"]["tools"]] == ["actionlint", "zizmor"]
+assert [tool["tool"] for tool in item["lint"]["tools"]] == ["yamllint", "actionlint", "zizmor"]
 '
 _assert_exit "explain: workflow yaml includes workflow-only linters" 0 "$?"
 
@@ -665,7 +665,7 @@ import json
 import sys
 
 steps = json.load(sys.stdin)["files"][0]["lint"]["steps"]
-assert [step["adapter"] for step in steps] == ["typos", "schema-lint"]
+assert [step["adapter"] for step in steps] == ["typos", "schema-lint", "yamllint"]
 '
 _assert_exit "plan: generic yaml omits workflow-only linters" 0 "$?"
 printf '%s\n' "$output" | python3 -c '
@@ -686,7 +686,7 @@ import json
 import sys
 
 steps = json.load(sys.stdin)["files"][0]["lint"]["steps"]
-assert [step["adapter"] for step in steps] == ["typos", "schema-lint", "actionlint", "zizmor"]
+assert [step["adapter"] for step in steps] == ["typos", "schema-lint", "yamllint", "actionlint", "zizmor"]
 '
 _assert_exit "plan: workflow yaml includes scoped linters" 0 "$?"
 
@@ -697,5 +697,120 @@ rc=$?
 set -e
 _assert_exit "plan: missing registry exits non-zero" 2 "$rc"
 _assert_contains "plan: missing registry reports error" "registry file not found" "$output"
+
+echo "=== checkrun: additional file adapters ==="
+
+_coverage_dir=$(_tmpdir)
+if command -v zizmor >/dev/null 2>&1; then
+  mkdir -p "$_coverage_dir/.github/actions/example"
+  _action_file="$_coverage_dir/.github/actions/example/action.yml"
+  printf 'name: Example\ndescription: Action with no runs section\n' >"$_action_file"
+  rc=0
+  output=$("$CHECKRUN" lint --json "$_action_file" 2>&1) || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    _pass "composite action: invalid metadata fails lint"
+  else
+    _fail "composite action: invalid metadata fails lint"
+  fi
+  _assert_contains "composite action: zizmor audit failure is a diagnostic" \
+    '"source":"zizmor"' "$output"
+else
+  _skip "composite action: real audit requires zizmor"
+fi
+
+if command -v yamllint >/dev/null 2>&1; then
+  _yaml_file="$_coverage_dir/settings with spaces.yaml"
+  printf 'on: [first, second]\noff: false\n' >"$_yaml_file"
+  output=$("$CHECKRUN" lint --json "$_yaml_file" 2>&1)
+  _assert_exit "yaml: syntax rules accept on/off keys" 0 "$?"
+  _assert_eq "yaml: clean file is silent" "" "$output"
+
+  printf 'items: [first, second\n' >"$_yaml_file"
+  rc=0
+  output=$("$CHECKRUN" lint --json "$_yaml_file" 2>&1) || rc=$?
+  _assert_exit "yaml: malformed sequence fails" 1 "$rc"
+  _assert_contains "yaml: reports a syntax finding" '"code":"syntax"' "$output"
+
+  printf 'items: first\nitems: second\n' >"$_yaml_file"
+  rc=0
+  output=$("$CHECKRUN" lint --json "$_yaml_file" 2>&1) || rc=$?
+  _assert_exit "yaml: repeated key fails" 1 "$rc"
+  _assert_contains "yaml: reports the duplicate-key rule" '"code":"key-duplicates"' "$output"
+  _assert_contains "yaml: reports the duplicate key on its own line" '"line":2' "$output"
+
+  _yaml_newline_file="$_coverage_dir/"$'file\nwith newline.yaml'
+  cp "$_yaml_file" "$_yaml_newline_file"
+  rc=0
+  output=$("$CHECKRUN" lint --json "$_yaml_newline_file" 2>&1) || rc=$?
+  _assert_exit "yaml: repeated key fails with a newline in the filename" 1 "$rc"
+  _assert_contains "yaml: newline filename stays intact in the diagnostic" \
+    'file\nwith newline.yaml' "$output"
+else
+  _skip "yaml: real validation requires yamllint"
+fi
+
+if command -v fish >/dev/null 2>&1; then
+  _fish_file="$_coverage_dir/sample.fish"
+  _fish_marker="$_coverage_dir/executed"
+  printf 'if true\n    touch "%s"\nend\n' "$_fish_marker" >"$_fish_file"
+  output=$("$CHECKRUN" lint --json "$_fish_file" 2>&1)
+  _assert_exit "fish: valid completion syntax passes" 0 "$?"
+  if [ -e "$_fish_marker" ]; then
+    _fail "fish: lint executed the script"
+  else
+    _pass "fish: lint does not execute the script"
+  fi
+
+  printf 'if true\n    echo sample\n' >"$_fish_file"
+  rc=0
+  output=$("$CHECKRUN" lint --json "$_fish_file" 2>&1) || rc=$?
+  _assert_exit "fish: invalid syntax fails" 1 "$rc"
+  _assert_contains "fish: reports the parser finding" '"source":"fish"' "$output"
+else
+  _skip "fish: real validation requires fish"
+fi
+
+if command -v fish_indent >/dev/null 2>&1; then
+  _fish_format_file="$_coverage_dir/format.fish"
+  printf 'if true\necho sample\nend\n' >"$_fish_format_file"
+  "$CHECKRUN" format "$_fish_format_file"
+  _assert_file_content "fish: format indents a command" \
+    $'if true\n    echo sample\nend' "$_fish_format_file"
+else
+  _skip "fish: real formatting requires fish_indent"
+fi
+
+if command -v groff >/dev/null 2>&1; then
+  mkdir -p "$_coverage_dir/man/man1"
+  _roff_file="$_coverage_dir/man/man1/example.1"
+  printf '.TH EXAMPLE 1\n.SH NAME\nexample — café\n.tm Formatter message\n' >"$_roff_file"
+  output=$("$CHECKRUN" lint --json "$_roff_file" 2>&1)
+  _assert_exit "roff: valid man page passes" 0 "$?"
+  _assert_eq "roff: Unicode and a formatter message are valid" "" "$output"
+
+  printf '.UNDEFINED request\n' >>"$_roff_file"
+  rc=0
+  output=$("$CHECKRUN" lint --json "$_roff_file" 2>&1) || rc=$?
+  _assert_exit "roff: undefined request fails lint" 1 "$rc"
+  _assert_contains "roff: surfaces the native warning" '"source":"groff"' "$output"
+  _assert_contains "roff: reports the location of the request" '"line":5' "$output"
+
+  _roff_nojq=$(_mock_bin)
+  for _roff_program in groff preconv troff; do
+    ln -s "$(type -P "$_roff_program")" "$_roff_nojq/$_roff_program"
+  done
+  rc=0
+  # shellcheck disable=SC2016 # This command expands its arguments in the child shell.
+  output=$(PATH="$_roff_nojq" "$BASH" -c '
+    json=0
+    source "$1"
+    _lint_roff "$2"
+  ' bash "$CHECKRUN_REPO_ROOT/lib/checkrun/linters/config.sh" "$_roff_file" 2>&1) || rc=$?
+  _assert_exit "roff: text lint accepts a PATH without jq" 1 "$rc"
+  _assert_contains "roff: text lint reports the native warning without jq" \
+    'example.1:5: warning:' "$output"
+else
+  _skip "roff: real validation requires groff"
+fi
 
 _test_summary

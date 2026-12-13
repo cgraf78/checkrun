@@ -29,6 +29,7 @@ nvim-lint, it is not tied to an editor.
 | Python | `ruff format` | `ruff check` |
 | Shell | `shfmt` | `shellcheck` |
 | Zsh | `shfmt` | `zsh -n` |
+| Fish | `fish_indent` | `fish --no-config --no-execute` |
 | Go | `goimports` + `gofumpt` | - |
 | Lua | `stylua` | `selene` |
 | C/C++ | `clang-format` | gated `clang-tidy` |
@@ -39,12 +40,14 @@ nvim-lint, it is not tied to an editor.
 | Ruby | `rubocop` layout autocorrect | `rubocop` |
 | HTML | `superhtml fmt` | `superhtml check` |
 | TOML | `taplo` | `taplo` |
-| JSON/JSONC/CSS/SCSS/LESS/JS/JSX/TS/TSX | `biome` | `biome` |
+| JSON/JSONC, CSS/SCSS/LESS, JS/JSX/TS/TSX (including CJS/MJS/CTS/MTS) | `biome` | `biome` |
 | Nix | `nixfmt` | `statix` |
 | Protobuf | `buf format` | `buf lint` |
-| YAML | `yamlfmt` | - |
-| GitHub Actions | `yamlfmt` | `actionlint` + `zizmor` |
+| YAML | `yamlfmt` | `yamllint` (syntax and duplicate keys) |
+| GitHub workflow YAML | `yamlfmt` | YAML checks plus `actionlint` and offline `zizmor` |
+| GitHub composite actions | `yamlfmt` | YAML checks plus offline `zizmor` |
 | Markdown | `rumdl` | `rumdl` |
+| Roff man pages in `man/manN/` | - | `groff` (safer mode, warnings enabled) |
 | Spelling | - | `typos` |
 | Starlark | `buildifier` | `buildifier --lint` |
 | Make | - | `checkmake` |
@@ -52,8 +55,12 @@ nvim-lint, it is not tied to an editor.
 | EditorConfig | - | `editorconfig-checker` |
 | Git config | - | `git config --file --list` |
 | Crontab | - | `crontab -T` |
-| Tmux config | - | `tmux source-file -n` |
+| Tmux config and `.config/tmux/conf.d/*.conf` | - | `tmux source-file -n` |
 | Systemd units | - | `systemd-analyze verify` |
+
+Checkrun parses tmux fragments individually on a private socket. For man
+pages, groff checks the source with its man macros and may read roff includes.
+It uses safer mode and skips rendering.
 
 See [Tool Details](#tool-details) for the `clang-tidy` gate and the
 `checkrun verify` analyzers.

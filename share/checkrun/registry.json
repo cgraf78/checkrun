@@ -8,6 +8,7 @@
       "c": "c",
       "cc": "cpp",
       "cfg": "properties",
+      "cjs": "javascript",
       "cmake": "cmake",
       "code-profile": "json",
       "code-workspace": "jsonc",
@@ -15,12 +16,14 @@
       "cpp": "cpp",
       "cron": "crontab",
       "css": "css",
+      "cts": "typescript",
       "cxx": "cpp",
       "device": "systemd",
       "directory": "properties",
       "dockerfile": "dockerfile",
       "eyaml": "yaml",
       "eyml": "yaml",
+      "fish": "fish",
       "gitattributes": "properties",
       "gitconfig": "gitconfig",
       "gitignore": "ignore",
@@ -48,10 +51,12 @@
       "mdtext": "markdown",
       "mdtxt": "markdown",
       "mdwn": "markdown",
+      "mjs": "javascript",
       "mk": "make",
       "mkd": "markdown",
       "mkdn": "markdown",
       "mount": "systemd",
+      "mts": "typescript",
       "nix": "nix",
       "npmignore": "ignore",
       "npmrc": "properties",
@@ -155,6 +160,8 @@
       },
       { "pattern": "*/.config/checkrun/clang-format", "filetype": "yaml" },
       { "pattern": "*/.config/git/config", "filetype": "gitconfig" },
+      { "pattern": "*/.config/tmux/conf.d/*.conf", "filetype": "tmux" },
+      { "pattern": "*/man/man[1-9]/*.[1-9]", "filetype": "roff" },
       { "pattern": "*color-theme.json", "filetype": "jsonc" },
       { "pattern": "*icon-theme.json", "filetype": "jsonc" },
       { "pattern": "*language-configuration.json", "filetype": "jsonc" },
@@ -403,6 +410,8 @@
       "function": "_lint_editorconfig",
       "executionScope": "file"
     },
+    "fish-indent": { "kind": "shell-function", "function": "_format_fish" },
+    "fish-lint": { "kind": "shell-function", "function": "_lint_fish", "executionScope": "file" },
     "git-config": {
       "kind": "shell-function",
       "function": "_lint_git_config",
@@ -416,6 +425,7 @@
       "function": "_lint_java",
       "executionScope": "file"
     },
+    "groff": { "kind": "shell-function", "function": "_lint_roff", "executionScope": "file" },
     "hadolint": {
       "kind": "shell-function",
       "function": "_lint_dockerfile",
@@ -462,6 +472,7 @@
     "tmux": { "kind": "shell-function", "function": "_lint_tmux_config", "executionScope": "file" },
     "typos": { "kind": "shell-function", "function": "_lint_typos", "executionScope": "file" },
     "yamlfmt": { "kind": "shell-function", "function": "_format_yamlfmt" },
+    "yamllint": { "kind": "shell-function", "function": "_lint_yaml", "executionScope": "file" },
     "zizmor": { "kind": "shell-function", "function": "_lint_zizmor", "executionScope": "file" },
     "zsh-lint": { "kind": "shell-function", "function": "_lint_zsh", "executionScope": "file" }
   },
@@ -483,6 +494,12 @@
       "filetypes": ["zsh"],
       "format": [{ "tool": "shfmt", "adapter": "shfmt-zsh", "config": "shfmt" }],
       "lint": [{ "tool": "zsh", "adapter": "zsh-lint" }]
+    },
+    {
+      "id": "fish-shell",
+      "filetypes": ["fish"],
+      "format": [{ "tool": "fish_indent", "adapter": "fish-indent" }],
+      "lint": [{ "tool": "fish", "adapter": "fish-lint" }]
     },
     {
       "id": "go",
@@ -520,6 +537,7 @@
       "filetypes": ["yaml"],
       "format": [{ "tool": "yamlfmt", "adapter": "yamlfmt", "config": "yamlfmt" }],
       "lint": [
+        { "tool": "yamllint", "adapter": "yamllint" },
         {
           "tool": "actionlint",
           "adapter": "actionlint",
@@ -528,7 +546,12 @@
         {
           "tool": "zizmor",
           "adapter": "zizmor",
-          "pathPatterns": ["*/.github/workflows/*.yml", "*/.github/workflows/*.yaml"]
+          "pathPatterns": [
+            "*/.github/workflows/*.yml",
+            "*/.github/workflows/*.yaml",
+            "*/.github/actions/*/action.yml",
+            "*/.github/actions/*/action.yaml"
+          ]
         }
       ]
     },
@@ -640,6 +663,11 @@
       "id": "tmux",
       "filetypes": ["tmux"],
       "lint": [{ "tool": "tmux", "adapter": "tmux" }]
+    },
+    {
+      "id": "roff-manpage",
+      "filetypes": ["roff"],
+      "lint": [{ "tool": "groff", "adapter": "groff" }]
     },
     {
       "id": "nix",

@@ -29,6 +29,10 @@ _lint_zizmor() {
           message: ($finding.desc // $finding.message // "GitHub Actions security finding"),
           source: "zizmor"
         })'
+    elif [ "$tool_rc" -ne 0 ]; then
+      # Input validation can fail before zizmor emits a JSON report. Editors
+      # still need a diagnostic for an action that could not be audited.
+      _emit_synth_error "$file" "zizmor could not audit this file (exit $tool_rc)" zizmor
     fi
     return "$tool_rc"
   fi

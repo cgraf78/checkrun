@@ -66,10 +66,10 @@ _autolint_usage() {
     "Supported file types:" \
     "  Build:     .bzl, BUCK, BUILD, CMakeLists.txt, .cmake, Makefile, GNUmakefile, .mk, .mak" \
     "  C/C++:     .c, .cc, .cpp, .cxx, .h, .hpp, .hxx (with compile_commands.json or compile_flags.txt in the file's directory or an ancestor)" \
-    "  CI:        .github/workflows/*.yml, .github/workflows/*.yaml" \
-    "  Config:    .editorconfig, .toml, git config, tmux.conf, crontab" \
+    "  CI:        .github/workflows/*.yml and *.yaml, .github/actions/*/action.yml and action.yaml" \
+    "  Config:    .editorconfig, .toml, git config, tmux.conf, crontab, tmux fragments, YAML" \
     "  Container: Dockerfile, Containerfile" \
-    "  Docs/text: .md" \
+    "  Docs/text: .md, man/manN/*.[1-9]" \
     "  Java:      .java" \
     "  Lua:       .lua" \
     "  Nix:       .nix" \
@@ -77,10 +77,10 @@ _autolint_usage() {
     "  Protobuf:  .proto" \
     "  Python:    .py" \
     "  Ruby:      .rb" \
-    "  Shell:     .sh, .bash, .zsh, extensionless files with a shell shebang, .bashrc, .zshrc, .envrc" \
+    "  Shell:     .sh, .bash, .zsh, .fish, extensionless files with a shell shebang, .bashrc, .zshrc, .envrc" \
     "  Spelling:  all files via typos when available" \
     "  Systemd:   .automount, .device, .mount, .path, .scope, .service, .slice, .socket, .swap, .target, .timer" \
-    "  Web/data:  .css, .scss, .less, .js, .jsx, .ts, .tsx, .json, .jsonc, .html, .htm" \
+    "  Web/data:  .css, .scss, .less, .js, .cjs, .mjs, .jsx, .ts, .cts, .mts, .tsx, .json, .jsonc, .html, .htm" \
     "" \
     "Options:" \
     "  --fix       Apply safe linter fixes where supported." \
@@ -384,8 +384,10 @@ _lint_dispatch() {
     cmake-lint) _lint_cmake "$file" "$dir" "$config_source" "$config_path" ;;
     crontab) _lint_crontab "$file" ;;
     editorconfig-checker) _lint_editorconfig "$file" ;;
+    fish-lint) _lint_fish "$file" ;;
     git-config) _lint_git_config "$file" ;;
     google-java-format-lint) _lint_java "$file" ;;
+    groff) _lint_roff "$file" ;;
     hadolint) _lint_dockerfile "$file" "$dir" "$config_source" "$config_path" ;;
     php) _lint_php "$file" ;;
     rubocop-lint) _lint_ruby "$file" "$dir" "$config_source" "$config_path" ;;
@@ -400,6 +402,7 @@ _lint_dispatch() {
     taplo-lint) _lint_taplo "$file" "$dir" "$config_source" "$config_path" ;;
     tmux) _lint_tmux_config "$file" ;;
     typos) _lint_typos "$file" "$dir" "$config_source" "$config_path" ;;
+    yamllint) _lint_yaml "$file" ;;
     zizmor) _lint_zizmor "$file" ;;
     zsh-lint) _lint_zsh "$file" ;;
     *)
@@ -548,10 +551,10 @@ _autolint_try_clean_batch() {
         _autolint_flush_clean_batch_run "$batch_stderr" \
           "$run_adapter" "$run_filetype" "$run_phase" \
           "$run_source" "$run_config" "${run_files[@]}" || {
-          flush_rc=$?
-          rm -f "$batch_stderr"
-          return "$flush_rc"
-        }
+            flush_rc=$?
+            rm -f "$batch_stderr"
+            return "$flush_rc"
+          }
         run_files=()
       fi
       if [ "${#run_files[@]}" -eq 0 ]; then
@@ -571,10 +574,10 @@ _autolint_try_clean_batch() {
     _autolint_flush_clean_batch_run "$batch_stderr" \
       "$run_adapter" "$run_filetype" "$run_phase" \
       "$run_source" "$run_config" "${run_files[@]}" || {
-      flush_rc=$?
-      rm -f "$batch_stderr"
-      return "$flush_rc"
-    }
+        flush_rc=$?
+        rm -f "$batch_stderr"
+        return "$flush_rc"
+      }
   fi
   [ "${_autolint_cancel_status:-0}" -eq 0 ] || {
     rm -f "$batch_stderr"
