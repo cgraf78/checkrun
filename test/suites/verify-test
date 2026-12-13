@@ -81,6 +81,81 @@ set -e
 _assert_exit "clang-tidy: missing tool is graceful no-op" 0 "$rc"
 _assert_eq "clang-tidy: missing tool emits no output" "" "$output"
 
+echo "=== checkrun: verify availability does not run analyzers ==="
+_availability_project=$(_realpath_dir "$(_tmpdir)")
+_availability_bin=$(_mock_bin)
+_availability_marker="$_availability_project/cargo-ran"
+ln -s "$(command -v bash)" "$_availability_bin/bash"
+printf '#!/bin/sh\n: >"%s"\nexit 1\n' "$_availability_marker" >"$_availability_bin/cargo"
+chmod +x "$_availability_bin/cargo"
+printf '[package]\nname = "probe"\nversion = "0.1.0"\n' >"$_availability_project/Cargo.toml"
+touch "$_availability_project/Cargo.lock" "$_availability_project/lib.rs"
+
+output=$(PATH="$_availability_bin" "$CHECKRUN" verify --availability --json \
+  --tool cargo-clippy --tool cargo-audit --tool govulncheck "$_availability_project/lib.rs" 2>&1)
+_assert_exit "verify availability: report exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+report = json.load(sys.stdin)
+assert report["version"] == 1
+tools = {tool["tool"]: tool for tool in report["tools"]}
+audit = tools["cargo-audit"]
+assert audit["targets"] == [sys.argv[1]]
+assert audit["availability"]["status"] == "unavailable"
+assert audit["availability"]["reason"] == "missing-executable"
+assert audit["availability"]["executables"] == [
+    {"name": "cargo", "path": sys.argv[2]},
+    {"name": "cargo-audit", "path": None},
+]
+clippy = tools["cargo-clippy"]
+assert clippy["targets"] == [sys.argv[1]]
+assert clippy["availability"]["status"] == "unknown"
+assert clippy["availability"]["reason"] == "runtime-probe-required"
+go = tools["govulncheck"]
+assert not go["targets"]
+assert go["availability"]["status"] == "not-applicable"
+assert not go["availability"]["executables"]
+' "$_availability_project" "$_availability_bin/cargo"
+_assert_exit "verify availability: distinguishes scope, executable and subcommand" 0 "$?"
+_assert_file_missing "verify availability: never invokes even the cargo probe" "$_availability_marker"
+
+_availability_cpp="$_availability_project/sample.cpp"
+touch "$_availability_cpp" "$_availability_project/.clang-tidy"
+output=$(PATH="$_availability_bin" "$CHECKRUN" verify --availability --json --tool clang-tidy \
+  "$_availability_cpp")
+_assert_exit "verify availability: C++ without compile settings exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+tool = json.load(sys.stdin)["tools"][0]
+assert tool["targets"] == []
+assert tool["availability"]["status"] == "not-applicable"
+'
+_assert_exit "verify availability: does not mistake a C++ file for an eligible analyzer scope" 0 "$?"
+
+touch "$_availability_project/compile_flags.txt"
+output=$(PATH="$_availability_bin" "$CHECKRUN" verify --availability --json --tool clang-tidy \
+  "$_availability_cpp")
+_assert_exit "verify availability: eligible C++ with missing tool exits 0" 0 "$?"
+printf '%s\n' "$output" | python3 -c '
+import json
+import sys
+
+tool = json.load(sys.stdin)["tools"][0]
+assert tool["targets"] == [sys.argv[1]]
+assert tool["availability"]["status"] == "unavailable"
+assert tool["availability"]["executables"] == [{"name": "clang-tidy", "path": None}]
+' "$_availability_cpp"
+_assert_exit "verify availability: distinguishes missing executable from missing metadata" 0 "$?"
+
+output=$(PATH="$_availability_bin" "$CHECKRUN" verify --json --tool cargo-audit \
+  "$_availability_project/lib.rs" 2>&1)
+_assert_exit "ordinary verify: eligible project with missing analyzer exits 0" 0 "$?"
+_assert_eq "ordinary verify: diagnostic JSONL remains empty on optional skip" "" "$output"
+
 _default_root=$(_realpath_dir "$(_tmpdir)")
 _default_log=$(_tmpdir)/verify-default-order.log
 mkdir -p "$_default_root/go/pkg" "$_default_root/rust/src" "$_default_root/cpp/src"
