@@ -1698,6 +1698,51 @@ set -e
 _assert_exit "yml under .github/workflows: actionlint invoked" 3 "$rc"
 _assert_contains "yml under .github/workflows: output shown" "actionlint:" "$output"
 
+# A hung actionlint must not hang the caller. The file is checked again
+# without the embedded scripts, which are what it hangs on.
+if [[ "$OSTYPE" == linux* ]] && timeout --foreground 5 true 2>/dev/null; then
+  _alint_hang=$(_mock_bin)
+  ln -s "$_alint_mock/zizmor" "$_alint_hang/zizmor"
+  cat >"$_alint_hang/actionlint" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "-shellcheck= -pyflakes= "* ]] || exec sleep 60
+echo "second pass: ${*: -1}"
+exit 3
+EOF
+  chmod +x "$_alint_hang/actionlint"
+  set +e
+  output=$(CHECKRUN_INTERNAL_ACTIONLINT_TIMEOUT=0.2 PATH="$_alint_hang:$PATH" \
+    timeout 30 "$AUTOLINT" "$_wf_dir/test.yml" 2>&1)
+  rc=$?
+  set -e
+  _assert_exit "hung actionlint: the second pass decides the status" 3 "$rc"
+  _assert_contains "hung actionlint: the reduced check is reported" \
+    "did not finish in 0.2 s; checking without embedded scripts: $_wf_dir/test.yml" "$output"
+  _assert_contains "hung actionlint: the second pass's findings are shown" \
+    "second pass: $_wf_dir/test.yml" "$output"
+
+  # An editor shows a clean file here, so it needs the message most.
+  cat >"$_alint_hang/actionlint" <<'EOF'
+#!/usr/bin/env bash
+[[ "$*" == "-shellcheck= -pyflakes= "* ]] || exec sleep 60
+echo "noise" >&2
+echo "[]"
+EOF
+  _alint_note="$_alint_hang/note"
+  set +e
+  output=$(CHECKRUN_INTERNAL_ACTIONLINT_TIMEOUT=0.2 PATH="$_alint_hang:$PATH" \
+    timeout 30 "$AUTOLINT" --json "$_wf_dir/test.yml" 2>"$_alint_note")
+  rc=$?
+  set -e
+  _assert_exit "hung actionlint --json: a clean second pass exits 0" 0 "$rc"
+  _assert_eq "hung actionlint --json: stdout stays free of the message" "" "$output"
+  _assert_eq "hung actionlint --json: only the message reaches stderr" \
+    "checkrun: actionlint did not finish in 0.2 s; checking without embedded scripts: $_wf_dir/test.yml" \
+    "$(cat "$_alint_note")"
+else
+  echo "  SKIP: hung actionlint (needs Linux and timeout --foreground)"
+fi
+
 # Same extension outside a workflow path — actionlint must NOT run.
 cat >"$_td/other.yml" <<'EOF'
 foo: bar

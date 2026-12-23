@@ -46,12 +46,40 @@ _lint_zizmor() {
   return "$tool_rc"
 }
 
+# Run actionlint with ARGS, but do not let it hang. Notes go to FD 3, so that a
+# caller can drop actionlint's own stderr and still show them.
+#
+# actionlint writes an embedded script to a pipe before it starts the program
+# that reads it. Linux gives a user who already holds many pipes small new ones,
+# and a longer script then blocks that write for ever: a commit hook or editor
+# never returns. After the limit, check the file without its embedded scripts
+# and say so. A normal run takes well under a second, and edit hooks allow the
+# whole lint about 20, so the limit is short. Elsewhere pipes keep their size,
+# so only Linux pays for the guard, and only where `timeout` can stay in our
+# process group and be cancelled.
+_run_actionlint() {
+  # A test hook. Anything but a number would make `timeout` fail the lint.
+  local limit=${CHECKRUN_INTERNAL_ACTIONLINT_TIMEOUT:-} rc=0
+  [[ "$limit" =~ ^[0-9]+([.][0-9]+)?$ ]] || limit=5
+
+  if [[ "${OSTYPE:-}" != linux* ]] ||
+    ! timeout --foreground 5 true 2>/dev/null; then
+    actionlint "$@"
+    return
+  fi
+  timeout --foreground "$limit" actionlint "$@" || rc=$?
+  [ "$rc" -eq 124 ] || return "$rc"
+  printf 'checkrun: actionlint did not finish in %s s; checking without embedded scripts: %s\n' \
+    "$limit" "${*: -1}" >&3
+  actionlint -shellcheck= -pyflakes= "$@"
+}
+
 _lint_actionlint() {
   local file="$1" out tool_rc
   command -v actionlint &>/dev/null || return 0
 
   if [ "$json" -eq 1 ]; then
-    out=$(actionlint -format '{{json .}}' "$file" 2>/dev/null)
+    out=$(_run_actionlint -format '{{json .}}' "$file" 3>&2 2>/dev/null)
     tool_rc=$?
     if [ -n "$out" ]; then
       printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
@@ -69,5 +97,5 @@ _lint_actionlint() {
     return "$tool_rc"
   fi
 
-  actionlint "$file"
+  _run_actionlint "$file" 3>&2
 }
