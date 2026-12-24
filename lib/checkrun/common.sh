@@ -193,7 +193,6 @@ script = sys.argv.pop(1)
 sys.path[0] = script_dir
 
 import os
-import runpy
 
 try:
     import tomllib  # noqa: F401
@@ -212,7 +211,13 @@ try:
 except OSError:
     raise SystemExit(1)
 
-runpy.run_path(script, run_name="__main__")
+# Import the registry instead of running it as a script: Python keeps compiled
+# bytecode only for imported modules, and compiling it again on every edit
+# costs more than planning one file. script_dir comes first on sys.path.
+sys.argv[0] = script
+import registry
+
+raise SystemExit(registry.run())
 ' 3 6 4 5 "$CHECKRUN_LIB_DIR" "$CHECKRUN_LIB_DIR/registry.py" "$@" 3>&1 9<&- </dev/null >/dev/null 2>/dev/null)
       rc=$?
     } 6<&0 4>&1 5>&2

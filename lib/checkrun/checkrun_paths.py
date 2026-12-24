@@ -3,7 +3,6 @@
 
 from __future__ import annotations
 
-import argparse
 import os
 import sys
 from pathlib import Path
@@ -58,6 +57,9 @@ def data_dir() -> Path:
 
 def main() -> int:
     """Print a path resolved through Checkrun's shared path policy."""
+
+    # Planning imports this module on every edit; only the direct script parses.
+    import argparse
 
     parser = argparse.ArgumentParser()
     parser.add_argument("path", choices=("config",))

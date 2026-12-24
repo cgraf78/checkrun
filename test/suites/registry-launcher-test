@@ -363,4 +363,79 @@ for command in registry capabilities editor-metadata plan explain; do
   _assert_eq "$command: registry error output is unchanged" "$expected" "$actual"
 done
 
+echo "=== checkrun: planning startup and freshness ==="
+
+# One format plan runs on every save in an editor. Neither the argument parser
+# nor the process module may load there again unnoticed.
+unwanted=$(
+  "$REAL_PYTHON" -I -S -c '
+import sys
+
+sys.path.insert(0, sys.argv[1])
+import registry
+
+rc = registry.main(["shell-plan", "--phase", "format", "--", sys.argv[2]])
+print(rc, *sorted({"argparse", "subprocess"} & sys.modules.keys()), file=sys.stderr)
+' "$CHECKRUN_REPO_ROOT/lib/checkrun" "$CHECKRUN_REPO_ROOT/README.md" 2>&1 >/dev/null
+)
+_assert_eq "format plan: loads neither argparse nor subprocess" "0" "$unwanted"
+
+fresh_root="$td/fresh"
+mkdir -p "$fresh_root/lib" "$fresh_root/project" "$fresh_root/config"
+cp -R "$CHECKRUN_REPO_ROOT/lib/checkrun" "$fresh_root/lib/checkrun"
+cp -R "$CHECKRUN_REPO_ROOT/share" "$fresh_root/share"
+find "$fresh_root/lib" -name __pycache__ -type d -prune -exec rm -rf {} +
+printf 'value = 1\n' >"$fresh_root/project/app.py"
+
+# Print "adapter source" for each format step that a new process plans.
+_fresh_plan() {
+  local plan="$td/fresh.plan" adapter source _
+  (
+    unset PYTHONDONTWRITEBYTECODE PYTHONPYCACHEPREFIX
+    export CHECKRUN_CONFIG_DIR="$fresh_root/config"
+    # shellcheck disable=SC2329 # The launcher resolves this override by name.
+    _checkrun_python_candidates() {
+      printf '%s\n' "$REAL_PYTHON"
+    }
+    CHECKRUN_LIB_DIR="$fresh_root/lib/checkrun" \
+      _checkrun_registry_exec shell-plan --phase format -- "$fresh_root/project/app.py"
+  ) >"$plan" || return
+  while IFS= read -r -d '' _ && IFS= read -r -d '' _ && IFS= read -r -d '' _ &&
+    IFS= read -r -d '' adapter && IFS= read -r -d '' source && IFS= read -r -d '' _; do
+    printf '%s %s\n' "$adapter" "$source"
+  done <"$plan"
+}
+
+fresh_default=$(_fresh_plan)
+_assert_contains "fresh plan: first run plans a formatter" "ruff" "$fresh_default"
+_assert_not_contains "fresh plan: no project config yet" "project" "$fresh_default"
+fresh_bytecode=$(find "$fresh_root/lib/checkrun/__pycache__" -name 'registry.*.pyc' | wc -l)
+_assert_eq "fresh plan: compiled registry is kept for the next run" \
+  "1" "$(printf '%s' "$fresh_bytecode" | tr -d ' ')"
+_assert_eq "fresh plan: second run plans the same" "$fresh_default" "$(_fresh_plan)"
+
+printf 'line-length = 88\n' >"$fresh_root/project/ruff.toml"
+_assert_contains "fresh plan: new project config is used at once" "project" "$(_fresh_plan)"
+rm "$fresh_root/project/ruff.toml"
+_assert_eq "fresh plan: removed project config is forgotten at once" \
+  "$fresh_default" "$(_fresh_plan)"
+
+printf '*.py\n' >"$fresh_root/config/format-ignore"
+_assert_eq "fresh plan: new ignore rule is used at once" "" "$(_fresh_plan)"
+rm "$fresh_root/config/format-ignore"
+_assert_eq "fresh plan: removed ignore rule is forgotten at once" \
+  "$fresh_default" "$(_fresh_plan)"
+
+# An updated registry must win over the bytecode of the previous version.
+printf '\n_print_shell_plan = lambda *_: print("updated")\n' >"$td/registry-update"
+"$REAL_PYTHON" - "$fresh_root/lib/checkrun/registry.py" "$td/registry-update" <<'PY'
+import sys
+from pathlib import Path
+
+target, update = map(Path, sys.argv[1:])
+target.write_text(target.read_text(encoding="utf-8") + update.read_text(encoding="utf-8"))
+PY
+_fresh_plan >/dev/null
+_assert_eq "fresh plan: updated registry replaces kept bytecode" "updated" "$(cat "$td/fresh.plan")"
+
 _test_summary

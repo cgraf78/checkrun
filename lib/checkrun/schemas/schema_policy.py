@@ -23,16 +23,12 @@ unmarked helper can otherwise become a de facto integration API.
 
 from __future__ import annotations
 
-import argparse
 import fnmatch
 import json
 import os
 import re
-import shutil
 import stat
-import subprocess
 import sys
-import urllib.parse
 from collections.abc import Iterable
 from functools import lru_cache
 from json import JSONDecodeError
@@ -359,6 +355,11 @@ def _dependency_file_path(dependency: str, asset_path: str) -> Path:
     # always get back a Path), but the stderr notice above ensures operators
     # see exactly why validation will fail for that dependency — once per cause,
     # not once per file.
+    # Every edit hook imports this module, and most edited files match no schema:
+    # load the process and URL modules only where a schema needs them.
+    import shutil
+    import subprocess
+
     shdeps = shutil.which("shdeps")
     if shdeps is None:
         _shdeps_notice_once(dependency, "missing")
@@ -428,6 +429,8 @@ def _vendored_ref_path(schema_file: Path, url: str) -> Path | None:
     plain http would let an http reference be served the copy vetted over
     https (or overwrite it); file exists for hermetic tests and staging.
     """
+
+    import urllib.parse
 
     parsed = urllib.parse.urlsplit(url)
     if parsed.scheme not in {"https", "file"} or parsed.query:
@@ -722,6 +725,8 @@ def lsp_schema_config(policy: dict[str, Any], *, editor_sources: bool = False) -
 
 
 def main(argv: list[str] | None = None) -> int:
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--lsp-schemas", action="store_true", help="emit LSP schema config")
     parser.add_argument(
