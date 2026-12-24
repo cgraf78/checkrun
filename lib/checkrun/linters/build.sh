@@ -65,12 +65,13 @@ _lint_checkmake() {
   local args=()
   # Run from the Makefile directory so include paths and target names match a
   # developer's manual invocation. Config paths are resolved by the registry
-  # before this adapter changes cwd.
+  # before this adapter changes cwd. A project there can have its own mise
+  # versions, so let the shim decide.
   [ -n "$config_path" ] && args=(--config "$config_path")
 
   if [ "$json" -eq 1 ]; then
     local out tool_rc
-    out=$(cd "$dir" && checkmake --output json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
+    out=$(cd "$dir" && PATH=${CHECKRUN_SHIM_PATH:-$PATH} checkmake --output json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
     tool_rc=$?
     if [ -n "$out" ]; then
       printf '%s' "$out" | jq -c --arg path "$file" '.[]? | {
@@ -86,7 +87,7 @@ _lint_checkmake() {
     return "$tool_rc"
   fi
 
-  (cd "$dir" && checkmake ${args[@]+"${args[@]}"} "$file")
+  (cd "$dir" && PATH=${CHECKRUN_SHIM_PATH:-$PATH} checkmake ${args[@]+"${args[@]}"} "$file")
 }
 
 _lint_cmake() {

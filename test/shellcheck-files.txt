@@ -17,6 +17,7 @@ program	lib/checkrun/linters/github-actions.sh
 program	lib/checkrun/linters/languages.sh
 program	lib/checkrun/linters/shell.sh
 program	lib/checkrun/linters/web.sh
+program	lib/checkrun/mise-paths.sh
 program	share/checkrun/shell.sh
 program	test/checkrun-test
 program	test/helpers.sh
@@ -35,6 +36,7 @@ program	test/suites/hook-performance-test
 program	test/suites/install-test
 program	test/suites/linter-probes-test
 program	test/suites/manpage-test
+program	test/suites/mise-paths-test
 program	test/suites/nvim-test
 program	test/suites/path-policy-test
 program	test/suites/registry-launcher-test
