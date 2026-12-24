@@ -478,6 +478,9 @@ CI in host repos that track schema payloads.
 
 - `common.sh` owns shared path normalization and shell helpers that adapters
   still need at execution time.
+- `mise-paths.sh` finds the tools behind mise's shims once and keeps the
+  answer in `$XDG_CACHE_HOME/checkrun/mise-paths`, because starting mise for
+  every tool can take longer than the tool.
 - `autoformat.sh` owns formatter CLI behavior and adapter-id dispatch.
 - `autolint.sh` owns linter CLI behavior, diagnostic normalization, linter
   adapter-id dispatch, and read-only batching.

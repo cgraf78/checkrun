@@ -12,6 +12,8 @@ set -u
 CHECKRUN_LIB_DIR="${BASH_SOURCE[0]%/*}"
 [[ "$CHECKRUN_LIB_DIR" == "${BASH_SOURCE[0]}" ]] && CHECKRUN_LIB_DIR=.
 . "$CHECKRUN_LIB_DIR/common.sh"
+# shellcheck source=mise-paths.sh
+. "$CHECKRUN_LIB_DIR/mise-paths.sh"
 
 _autoformat_usage() {
   printf '%s\n' \
@@ -719,6 +721,8 @@ _autoformat_main() {
     echo "autoformat: yq is required" >&2
     return 1
   fi
+
+  _checkrun_use_mise_paths
 
   # Pre-plan all files in one Python invocation, then dispatch each file from
   # its pre-built plan. Most adapters remain sequential because some operate on

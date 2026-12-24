@@ -16,6 +16,8 @@ CHECKRUN_LIB_DIR="${BASH_SOURCE[0]%/*}"
 
 # shellcheck source=common.sh
 . "$CHECKRUN_LIB_DIR/common.sh"
+# shellcheck source=mise-paths.sh
+. "$CHECKRUN_LIB_DIR/mise-paths.sh"
 
 # Adapter contract:
 # - missing tools are silent no-ops so hooks keep working across partial hosts
@@ -2013,6 +2015,8 @@ _autolint_run() {
     _checkrun_config_dir >/dev/null || return
     return 0
   fi
+
+  _checkrun_use_mise_paths
 
   if [ "$fix" -eq 1 ]; then
     # Keep mutation mode sequential. Several backends operate at package/project

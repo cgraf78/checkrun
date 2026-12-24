@@ -7,6 +7,7 @@ reimplementing registry or schema-policy logic.
 ## Files
 
 - `common.sh` contains shared shell helpers for command wrappers.
+- `mise-paths.sh` lets the wrappers start mise's tools without its shims.
 - `autoformat.sh` and `autolint.sh` implement the legacy focused command
   behavior on top of the shared registry model.
 - `registry.py` is the registry interpreter used by `checkrun plan`,
