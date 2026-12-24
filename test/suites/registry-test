@@ -605,6 +605,60 @@ for item, directory in zip(items, (left, right)):
 PY
 _assert_exit "registry: planning caches filesystem work for one operation only" 0 "$?"
 
+echo "=== checkrun: shell-plan argument reading ==="
+
+python3 - "$CHECKRUN_REPO_ROOT" <<'PY'
+import importlib.util
+import sys
+from pathlib import Path
+
+spec = importlib.util.spec_from_file_location(
+    "checkrun_registry_request", Path(sys.argv[1]) / "lib/checkrun/registry.py"
+)
+registry_mod = importlib.util.module_from_spec(spec)
+assert spec.loader is not None
+spec.loader.exec_module(registry_mod)
+parser = registry_mod._build_parser()
+
+# Requests the shell callers send. The direct reader must agree with argparse.
+direct = [
+    ["--phase", "format", "--", "a file.py"],
+    ["--phase", "format", "--", "-dash.py", "--phase"],
+    ["--output-dir", "out", "--phase", "lint", "--", "a", "b"],
+    ["--output-dir", "out", "--phase", "lint", "--files0-from", "list"],
+    ["--output-dir", "", "--phase", "lint", "--"],
+    ["--phase", "lint"],
+]
+for argv in direct:
+    request = registry_mod._shell_plan_request(["shell-plan", *argv])
+    args = parser.parse_args(["shell-plan", *argv])
+    manifest = args.files0_from[0] if args.files0_from else None
+    assert request == (args.phase, args.output_dir, manifest, args.files), (argv, request)
+
+# Everything else is argparse's to accept or to explain.
+indirect = [
+    [],
+    ["plan", "--json", "a"],
+    ["shell-plan"],
+    ["shell-plan", "--", "a"],
+    ["shell-plan", "--help"],
+    ["shell-plan", "--phase"],
+    ["shell-plan", "--phase", "spell", "--", "a"],
+    ["shell-plan", "--phase", "--", "a"],
+    ["shell-plan", "--phase=format", "--", "a"],
+    ["shell-plan", "--pha", "format", "--", "a"],
+    ["shell-plan", "--phase", "lint", "--phase", "format", "--", "a"],
+    ["shell-plan", "--phase", "lint", "--output-dir", "-x", "--", "a"],
+    ["shell-plan", "--phase", "lint", "a"],
+    ["shell-plan", "--phase", "lint", "--", "a", "--", "b"],
+    ["shell-plan", "--phase", "lint", "--files0-from", "x", "--files0-from", "y"],
+    ["shell-plan", "--phase", "lint", "--files0-from", "x", "--", "a"],
+]
+for argv in indirect:
+    assert registry_mod._shell_plan_request(argv) is None, argv
+PY
+_assert_exit "registry: direct argument reading agrees with argparse" 0 "$?"
+
 echo "=== checkrun: NUL manifest shell-plan transport ==="
 
 manifest_dir="$_td/manifest"

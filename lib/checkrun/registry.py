@@ -17,7 +17,6 @@ API just because they live in a sourceable dependency checkout.
 
 from __future__ import annotations
 
-import argparse
 import fnmatch
 import json
 import os
@@ -27,13 +26,16 @@ import sys
 import tomllib
 from json import JSONDecodeError
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
 _MODULE_DIR = Path(__file__).resolve().parent
 if str(_MODULE_DIR) not in sys.path:
     sys.path.insert(0, str(_MODULE_DIR))
 
 import checkrun_paths  # noqa: E402  # Direct-file facade loads sibling policy.
+
+if TYPE_CHECKING:
+    import argparse
 
 __all__ = [
     "RegistryError",
@@ -55,6 +57,7 @@ _LINTER_ADAPTER_DIR = _CHECKRUN_ROOT / "lib/checkrun/linters"
 # introduced in only one caller, drift comes back immediately.
 _PHASES = {"format", "lint", "spell", "schema", "tool"}
 _PLAN_PHASES = {"format", "lint"}
+_SHELL_PLAN_OPTIONS = {"--phase", "--output-dir", "--files0-from"}
 _AUTOMATIC_LINT_SCOPES = {"file"}
 _DOWNSTREAM_KEYS = {"sley", "nvim"}
 _PHASE_IGNORE_FILES = {
@@ -1458,7 +1461,73 @@ def _read_files0(path_arg: str) -> list[str]:
     return [os.fsdecode(record) for record in records]
 
 
-def main(argv: list[str] | None = None) -> int:
+class _ShellPlanRequest(NamedTuple):
+    """One validated request of the private shell transport."""
+
+    phase: str
+    output_dir: str | None
+    files0_from: str | None
+    files: list[str]
+
+
+def _shell_plan_request(argv: list[str]) -> _ShellPlanRequest | None:
+    """Read the exact argument shapes that Checkrun's own shell callers send.
+
+    Every save in an editor and every edit hook plans one file, and importing
+    and building argparse costs more there than the planning itself. Only the
+    plain `--option value ... [-- FILE...]` form is read here. Everything else,
+    including every invalid request, returns None so that argparse stays the
+    one owner of abbreviations, `--option=value`, usage text and errors.
+    """
+
+    if argv[:1] != ["shell-plan"]:
+        return None
+    options: dict[str, str] = {}
+    index = 1
+    while index < len(argv) and argv[index] != "--":
+        name = argv[index]
+        if name not in _SHELL_PLAN_OPTIONS or name in options:
+            return None
+        # argparse decides whether a dashed word can be a value.
+        if index + 1 == len(argv) or argv[index + 1].startswith("-"):
+            return None
+        options[name] = argv[index + 1]
+        index += 2
+    files = argv[index + 1 :]
+    # Python versions disagree about a second `--`.
+    if "--" in files:
+        return None
+    phase = options.get("--phase")
+    files0_from = options.get("--files0-from")
+    if phase not in _PLAN_PHASES or (files0_from is not None and files):
+        return None
+    return _ShellPlanRequest(phase, options.get("--output-dir"), files0_from, files)
+
+
+def _run_shell_plan(request: _ShellPlanRequest) -> int:
+    """Answer one shell transport request and return its exit code."""
+
+    files = request.files if request.files0_from is None else _read_files0(request.files0_from)
+    registry = load_registry()
+    try:
+        if request.output_dir:
+            _write_shell_plan_dir(registry, request.phase, files, Path(request.output_dir))
+        else:
+            _print_shell_plan(registry, request.phase, files)
+    except checkrun_paths.PathPolicyError as exc:
+        # Direct autoformat/autolint callers historically use exit 1 for an
+        # unusable HOME/XDG policy. Keep that shell-entrypoint contract while
+        # public plan/explain commands retain structural exit 2 below.
+        print(f"checkrun: {exc}", file=sys.stderr)
+        return 1
+    return 0
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    """Return the parser for every command, public and private."""
+
+    import argparse
+
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
 
@@ -1503,17 +1572,29 @@ def main(argv: list[str] | None = None) -> int:
         help="read private NUL-delimited file input from FILE",
     )
     shell_parser.add_argument("files", nargs="*")
+    return parser
 
+
+def main(argv: list[str] | None = None) -> int:
+    if argv is None:
+        argv = sys.argv[1:]
+    request = _shell_plan_request(argv)
+    if request is not None:
+        return _run_shell_plan(request)
+
+    parser = _build_parser()
     args = parser.parse_args(argv)
-    shell_files: list[str] | None = None
-    if args.command == "shell-plan" and args.files0_from:
-        if len(args.files0_from) != 1:
+    if args.command == "shell-plan":
+        files0_from: list[str] = args.files0_from or []
+        if len(files0_from) > 1:
             parser.error("shell-plan --files0-from may be provided only once")
-        if args.files:
+        if files0_from and args.files:
             parser.error("shell-plan positional files are not allowed with --files0-from")
-        shell_files = _read_files0(args.files0_from[0])
-    elif args.command == "shell-plan":
-        shell_files = args.files
+        return _run_shell_plan(
+            _ShellPlanRequest(
+                args.phase, args.output_dir, files0_from[0] if files0_from else None, args.files
+            )
+        )
     registry = load_registry()
 
     if args.command == "registry":
@@ -1549,26 +1630,18 @@ def main(argv: list[str] | None = None) -> int:
             )
         )
         return 0
-    if args.command == "shell-plan":
-        assert shell_files is not None
-        try:
-            if args.output_dir:
-                _write_shell_plan_dir(registry, args.phase, shell_files, Path(args.output_dir))
-            else:
-                _print_shell_plan(registry, args.phase, shell_files)
-        except checkrun_paths.PathPolicyError as exc:
-            # Direct autoformat/autolint callers historically use exit 1 for an
-            # unusable HOME/XDG policy. Keep that shell-entrypoint contract while
-            # public plan/explain commands retain structural exit 2 below.
-            print(f"checkrun: {exc}", file=sys.stderr)
-            return 1
-        return 0
     raise AssertionError(args.command)
 
 
-if __name__ == "__main__":
+def run() -> int:
+    """Run the command line and turn expected failures into exit 2."""
+
     try:
-        raise SystemExit(main())
+        return main()
     except (RegistryError, checkrun_paths.PathPolicyError) as exc:
         print(f"checkrun registry: {exc}", file=sys.stderr)
-        raise SystemExit(2) from None
+        return 2
+
+
+if __name__ == "__main__":
+    raise SystemExit(run())
