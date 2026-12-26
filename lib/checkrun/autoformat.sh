@@ -183,11 +183,11 @@ _format_ruff() {
   # pyproject/ruff.toml discovery is Ruff's native behavior and keeps relative
   # config includes interpreted the way Ruff expects.
   [ "$config_source" = "fallback" ] && [ -n "$config_path" ] && args=(--config "$config_path")
-  _run_fmt ruff format --quiet ${args[@]+"${args[@]}"} "$file"
+  _run_fmt _checkrun_ruff "$file" format --quiet ${args[@]+"${args[@]}"} "$file"
   # Also sort imports (`I` rule) as a format-adjacent fix. The full lint rule
   # set runs via autolint --fix; scoping here to imports-only keeps
   # autoformat-on-save deterministic and avoids broad lint rewrites.
-  _run_fmt ruff check --quiet --fix --select=I ${args[@]+"${args[@]}"} "$file"
+  _run_fmt _checkrun_ruff "$file" check --quiet --fix --select=I ${args[@]+"${args[@]}"} "$file"
 }
 
 _format_ruff_batch() {
@@ -197,8 +197,8 @@ _format_ruff_batch() {
   command -v ruff &>/dev/null || return 0
 
   [ "$config_source" = "fallback" ] && [ -n "$config_path" ] && args=(--config "$config_path")
-  if _try_fmt_batch ruff format --quiet ${args[@]+"${args[@]}"} "$@" &&
-    _try_fmt_batch ruff check --quiet --fix --select=I \
+  if _try_fmt_batch _checkrun_ruff "$1" format --quiet ${args[@]+"${args[@]}"} "$@" &&
+    _try_fmt_batch _checkrun_ruff "$1" check --quiet --fix --select=I \
       ${args[@]+"${args[@]}"} "$@"; then
     return 0
   fi
@@ -271,7 +271,7 @@ _format_stylua() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args=(--config-path "$config_path")
   fi
-  _run_fmt stylua ${args[@]+"${args[@]}"} "$file"
+  _run_fmt _checkrun_in_root "$file" stylua ${args[@]+"${args[@]}"} "$file"
 }
 
 _format_stylua_batch() {
@@ -283,7 +283,7 @@ _format_stylua_batch() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args=(--config-path "$config_path")
   fi
-  if _try_fmt_batch stylua ${args[@]+"${args[@]}"} "$@"; then
+  if _try_fmt_batch _checkrun_in_root "$1" stylua ${args[@]+"${args[@]}"} "$@"; then
     return 0
   fi
 
@@ -340,11 +340,12 @@ _format_taplo() {
   # taplo's config discovery starts from process cwd, so both project and
   # fallback selections from the registry are passed explicitly.
   [ -n "$config_path" ] && args=(--config "$config_path")
-  _run_fmt taplo fmt ${args[@]+"${args[@]}"} "$file"
+  # Patterns such as `exclude` count from where taplo starts.
+  _run_fmt _checkrun_in_root "$file" taplo fmt ${args[@]+"${args[@]}"} "$file"
 }
 
 _format_biome() {
-  local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" args=()
+  local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" args=() start
   command -v biome &>/dev/null || return 0
 
   # Biome accepts a config root directory, not the config file. The registry's
@@ -353,10 +354,11 @@ _format_biome() {
   if [ "$config_source" != "native" ] && [ -n "$config_path" ]; then
     args=(--config-path "$(dirname "$config_path")")
   fi
+  _checkrun_biome_start_into start "$file" "$config_source"
   # `biome check --write --linter-enabled=false` runs formatter + assist
   # (organize imports etc.) but skips lint fixes. Autolint owns lint fixes so
   # save-time formatting never applies broader behavior-changing rewrites.
-  _run_fmt biome check --write --linter-enabled=false \
+  _run_fmt _checkrun_in "$start" biome check --write --linter-enabled=false \
     ${args[@]+"${args[@]}"} "$file"
 }
 
@@ -563,7 +565,7 @@ _autoformat_run_preplanned() {
   local path filetype adapter config_source config_path record_count
   local record_path record_filetype _record_phase record_adapter record_source record_config
   local candidate_scope=""
-  # Batchable plans are grouped by (adapter, config, rustfmt scope) across the
+  # Batchable plans are grouped by (adapter, config, scope) across the
   # whole input instead of batching consecutive runs only: sorted VCS order
   # interleaves adapters, so consecutive batching degrades to one dispatch per
   # file on mixed changes. Buckets dispatch in first-seen order with the same
@@ -604,9 +606,11 @@ _autoformat_run_preplanned() {
     done <"$plan_dir/$idx.plan"
 
     candidate_scope=""
-    if [ "$adapter" = "rustfmt" ]; then
-      _checkrun_path_dir candidate_scope "$path"
-    fi
+    case "$adapter" in
+      rustfmt) _checkrun_path_dir candidate_scope "$path" ;;
+      # These start in the root of their files, so one start serves one root.
+      ruff-format | stylua) _checkrun_root_into candidate_scope "$path" ;;
+    esac
     _af_adapter[idx]="$adapter"
     _af_filetype[idx]="$filetype"
     _af_source[idx]="$config_source"
@@ -733,9 +737,9 @@ _autoformat_main() {
   # its pre-built plan. Most adapters remain sequential because some operate on
   # shared project caches. Equivalent shfmt, Stylua, Ruff, and clang-format
   # plans use bounded multi-file invocations grouped across the whole input;
-  # rustfmt additionally requires a shared source directory so one Cargo
-  # edition applies to the whole batch. Buckets dispatch in first-seen order
-  # and every other ordering boundary is retained.
+  # Stylua and Ruff files must also share a root, and rustfmt files a source
+  # directory, so that one Cargo edition applies to the whole batch. Buckets
+  # dispatch in first-seen order and every other ordering boundary is retained.
   # If the batch scratch directory cannot be created, fall back to per-file
   # planning. A registry failure is authoritative and must not be retried just
   # to repeat its diagnostic. We can pass "$@" directly because any -h/--help

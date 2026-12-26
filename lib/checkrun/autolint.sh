@@ -430,16 +430,25 @@ _lint_dispatch() {
 
 _autolint_run_clean_batch_step() {
   local adapter="$1" _filetype="$2" _step_phase="$3"
-  local config_source="$4" config_path="$5" start
+  local config_source="$4" config_path="$5" start count root next
   local -a files chunk
   shift 5
   files=("$@")
 
   # Bound each backend invocation while still amortizing startup. The outer
   # Sley/autolint transport retains its existing full argument list.
-  for ((start = 0; start < ${#files[@]}; start += 64)); do
+  for ((start = 0; start < ${#files[@]}; start += count)); do
     [ "${_autolint_cancel_status:-0}" -eq 0 ] || return "$_autolint_cancel_status"
-    chunk=("${files[@]:start:64}")
+    count=64
+    if [ "$adapter" = ruff-lint ]; then
+      # Ruff starts in the root of its files, so one start serves one root.
+      _checkrun_root_into root "${files[start]}"
+      for ((count = 1; count < 64 && start + count < ${#files[@]}; count++)); do
+        _checkrun_root_into next "${files[start + count]}"
+        [ "$next" = "$root" ] || break
+      done
+    fi
+    chunk=("${files[@]:start:count}")
     case "$adapter" in
       ruff-lint)
         _lint_ruff_clean_batch "$config_source" "$config_path" "${chunk[@]}" || return 1

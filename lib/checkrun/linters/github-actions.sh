@@ -46,8 +46,9 @@ _lint_zizmor() {
   return "$tool_rc"
 }
 
-# Run actionlint with ARGS, but do not let it hang. Notes go to FD 3, so that a
-# caller can drop actionlint's own stderr and still show them.
+# Run actionlint with ARGS, the last of which is the file, but do not let it
+# hang. Notes go to FD 3, so that a caller can drop actionlint's own stderr and
+# still show them.
 #
 # actionlint writes an embedded script to a pipe before it starts the program
 # that reads it. Linux gives a user who already holds many pipes small new ones,
@@ -64,14 +65,14 @@ _run_actionlint() {
 
   if [[ "${OSTYPE:-}" != linux* ]] ||
     ! timeout --foreground 5 true 2>/dev/null; then
-    actionlint "$@"
+    _checkrun_in_root "${*: -1}" actionlint "$@"
     return
   fi
-  timeout --foreground "$limit" actionlint "$@" || rc=$?
+  _checkrun_in_root "${*: -1}" timeout --foreground "$limit" actionlint "$@" || rc=$?
   [ "$rc" -eq 124 ] || return "$rc"
   printf 'checkrun: actionlint did not finish in %s s; checking without embedded scripts: %s\n' \
     "$limit" "${*: -1}" >&3
-  actionlint -shellcheck= -pyflakes= "$@"
+  _checkrun_in_root "${*: -1}" actionlint -shellcheck= -pyflakes= "$@"
 }
 
 _lint_actionlint() {

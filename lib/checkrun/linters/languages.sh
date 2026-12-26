@@ -211,7 +211,7 @@ _lint_ruff() {
   [ "$config_source" = "fallback" ] && [ -n "$config_path" ] && args=(--config "$config_path")
 
   if [ "$json" -eq 1 ]; then
-    out=$(ruff check --output-format=json-lines ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
+    out=$(_checkrun_ruff "$file" check --output-format=json-lines ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
     tool_rc=$?
     if [ -n "$out" ]; then
       printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
@@ -229,9 +229,9 @@ _lint_ruff() {
     fi
     [ "$tool_rc" -ne 0 ] && rc=$tool_rc
   elif [ "$fix" -eq 1 ]; then
-    ruff check --fix ${args[@]+"${args[@]}"} "$file" || rc=$?
+    _checkrun_ruff "$file" check --fix ${args[@]+"${args[@]}"} "$file" || rc=$?
   else
-    ruff check ${args[@]+"${args[@]}"} "$file" || rc=$?
+    _checkrun_ruff "$file" check ${args[@]+"${args[@]}"} "$file" || rc=$?
   fi
 
   return "$rc"
@@ -246,7 +246,7 @@ _lint_ruff_clean_batch() {
   [ "$config_source" = "fallback" ] && [ -n "$config_path" ] && args=(--config "$config_path")
   # Structured output is silent when clean without `--quiet`, which suppresses
   # actionable exit-0 configuration warnings on some Ruff versions.
-  ruff check --output-format=json-lines ${args[@]+"${args[@]}"} "$@"
+  _checkrun_ruff "$1" check --output-format=json-lines ${args[@]+"${args[@]}"} "$@"
 }
 
 _lint_selene() {

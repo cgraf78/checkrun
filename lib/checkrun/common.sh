@@ -3,7 +3,7 @@
 #
 # Kept minimal: the helpers must stay safe to source under `set -u`
 # (the defaults used by both callers) and must not define any globals
-# beyond the helper functions themselves.
+# beyond the helper functions and the memo of `_checkrun_root_into`.
 #
 # The `_toml_*` helpers require `yq` on PATH. Callers enforce that
 # before invoking any helper that can parse TOML; this file does not
@@ -80,6 +80,104 @@ _checkrun_path_dir() {
     *) value=. ;;
   esac
   printf -v "$output_name" '%s' "$value"
+}
+
+# Store in variable $1 the root of file $2: the nearest directory above it that
+# holds a repository, or nothing without one. The planner has resolved links
+# before. Builtins only: this runs for every edit.
+_CHECKRUN_ROOT_DIR="" _CHECKRUN_ROOT=""
+_checkrun_root_into() {
+  local own above marker
+  _checkrun_path_dir own "$2"
+  if [ "$own" != "$_CHECKRUN_ROOT_DIR" ]; then
+    _CHECKRUN_ROOT_DIR=$own _CHECKRUN_ROOT="" above=$own
+    # Only an absolute path gets shorter until it is empty.
+    while [[ "$own" == /* ]]; do
+      for marker in .git .sl .hg .jj; do
+        if [ -e "$above/$marker" ]; then
+          _CHECKRUN_ROOT=${above:-/}
+          break 2
+        fi
+      done
+      [ -n "$above" ] || break
+      above=${above%/*}
+    done
+  fi
+  printf -v "$1" '%s' "$_CHECKRUN_ROOT"
+}
+
+# Run a tool in directory $1, or where we are if that is empty. All paths in the
+# arguments must be absolute.
+_checkrun_in() {
+  local folder="$1" entry entries=""
+  shift
+  if [ -z "$folder" ] || [ "$folder" = "$PWD" ]; then
+    "$@"
+    return
+  fi
+  (
+    # A relative PATH entry means a directory below the one that we leave.
+    if [[ ":$PATH:" =~ :([^/:]|:) ]]; then
+      while IFS= read -r -d : entry; do
+        [[ "$entry" == /* ]] || entry=$PWD/$entry
+        entries+=${entries:+:}$entry
+      done <<<"$PATH:"
+      PATH=$entries
+    fi
+    CDPATH='' cd -- "$folder" 2>/dev/null || :
+    exec "$@"
+  )
+}
+
+# Run a tool in the root of file $1. Some tools look for settings, modules or
+# sourced files from where they start. Without this, the same file would have
+# other results from an editor, an edit hook and a commit gate. Without a
+# repository nothing tells where a project begins, so the caller decides.
+_checkrun_in_root() {
+  local root
+  _checkrun_root_into root "$1"
+  shift
+  _checkrun_in "$root" "$@"
+}
+
+# Run Ruff with the other arguments in the root of file $1. With the shared
+# config it keeps its cache where it starts, and fails when it cannot.
+_checkrun_ruff() {
+  local root start
+  _checkrun_root_into root "$1"
+  shift
+  start=${root:-$PWD}
+  if [ -z "${RUFF_CACHE_DIR:-}" ] &&
+    { [ ! -w "$start" ] || { [ -e "$start/.ruff_cache" ] && [ ! -w "$start/.ruff_cache" ]; }; }; then
+    set -- "$@" --no-cache
+  fi
+  _checkrun_in "$root" ruff "$@"
+}
+
+# Store in variable $1 where Biome starts for file $2 with config source $3: in
+# the root of the file, or beside the project's config if that lies below the
+# root, because Biome refuses such a one as a "nested root". The config is looked
+# up again because the planner has resolved links, and a linked one counts where
+# the link is.
+_checkrun_biome_start_into() {
+  local root folder name
+  _checkrun_root_into root "$2"
+  if [ "$3" != "fallback" ]; then
+    # The names in the order of the registry.
+    for name in biome.json biome.jsonc; do
+      _checkrun_path_dir folder "$2"
+      # Outside a repository the walk ends at the top.
+      while [ -n "$folder" ] && [ "$folder" != "$root" ]; do
+        if [ -f "$folder/$name" ]; then
+          printf -v "$1" '%s' "$folder"
+          return
+        fi
+        folder=${folder%/*}
+      done
+      [ ! -f "$folder/$name" ] || break
+    done
+  fi
+  printf -v "$1" '%s' "$root"
 }
 
 _checkrun_resolve_config_dir() {
