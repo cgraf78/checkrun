@@ -3650,6 +3650,16 @@ set -e
 _assert_exit "json js: exits non-zero" 1 "$rc"
 _assert_json_lines_valid "json js: valid unified schema" "$output" "biome"
 _assert_contains "json js: biome category present" '"code":"lint/suspicious/noDoubleEquals"' "$output"
+# Biome processes no lock file, which is no fault of the file.
+echo '{"name": "x", "lockfileVersion": 3, "packages": {}}' >"$_td/package-lock.json"
+for _json_flag in "" --json; do
+  set +e
+  output=$("$AUTOLINT" ${_json_flag:+"$_json_flag"} "$_td/package-lock.json" 2>&1)
+  rc=$?
+  set -e
+  _assert_exit "lock file: biome has nothing to do ${_json_flag:-as text}" 0 "$rc"
+  _assert_not_contains "lock file: no message ${_json_flag:-as text}" "No files were processed" "$output"
+done
 
 # actionlint (workflow YAML)
 _json_wf="$_td/.github/workflows/json-bad.yml"
