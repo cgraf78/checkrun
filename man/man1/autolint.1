@@ -18,6 +18,9 @@ autolint \- lint supported files through Checkrun policy
 lints each supplied file with the Checkrun-selected fast linter for that
 filetype. Ignored files, missing files, and files whose linter is not
 installed are skipped rather than treated as hard failures.
+Missing linters and formatters for the files are named in one line at the end,
+on stderr, or on stdout after findings, but not with
+.BR --json .
 Files without a backend linter still receive
 .B typos
 spelling checks, when available, and any configured schema validation.

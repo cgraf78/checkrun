@@ -131,7 +131,8 @@ def _shell_functions() -> set[str]:
         except OSError as exc:
             raise RegistryError(f"adapter source unavailable: {source}: {exc}") from exc
         for line in lines:
-            match = pattern.match(line)
+            # Most lines hold no brace, and this runs for every plan.
+            match = pattern.match(line) if "{" in line else None
             if match:
                 functions.add(match.group(1))
     return functions
@@ -1444,6 +1445,60 @@ def _print_shell_plan(registry: dict[str, Any], phase: str, files: list[str]) ->
             sys.stdout.buffer.write(chunk)
 
 
+def _missing_tools(
+    registry: dict[str, Any], phase: str, files: list[str], plan_items: list[list[list[str]]]
+) -> list[tuple[str, int]]:
+    """Return each planned tool that is not on PATH, with its number of files.
+
+    Adapters skip a missing tool without a word, so that hosts without it keep
+    working. Naming it once per run is what tells an unchecked file from a clean
+    one. A lint run names missing formatters too: hook callers drop the output
+    of a format run, because every save would repeat it.
+    """
+
+    from availability import Lookup
+
+    lookup = Lookup()
+    labels: dict[str, str] = {}
+    formatters: dict[str, list[str]] = {}
+    for selector in registry["selectors"]:
+        for step in (*selector.get("format", []), *selector.get("lint", [])):
+            labels[step["adapter"]] = step["tool"]
+        for filetype in selector["filetypes"]:
+            adapters = [step["adapter"] for step in selector.get("format", [])]
+            formatters.setdefault(filetype, []).extend(adapters)
+    for steps in registry.get("crossCutting", {}).values():
+        labels.update((step["adapter"], step["tool"]) for step in steps)
+
+    # Look up only what these files need: this runs on every edit.
+    known: dict[str, bool] = {}
+
+    def is_missing(adapter: str) -> bool:
+        if adapter not in known:
+            report = lookup.adapter(labels.get(adapter, ""), adapter)
+            known[adapter] = report["status"] == "unavailable"
+        return known[adapter]
+
+    planned = [record for records in plan_items for record in records]
+    if phase == "lint":
+        # Only a plan of the format phase knows its ignore rules.
+        targets = [
+            file
+            for file, records in zip(files, plan_items, strict=True)
+            if records and any(is_missing(name) for name in formatters.get(records[0][1], []))
+        ]
+        if targets:
+            for records in _shell_plan_items(registry, "format", targets):
+                planned.extend(records)
+
+    paths: dict[str, set[str]] = {}
+    for path, _filetype, _phase, adapter, _source, _config in planned:
+        if is_missing(adapter):
+            tool = labels[adapter].split(maxsplit=1)[0]
+            paths.setdefault(tool, set()).add(path)
+    return [(tool, len(found)) for tool, found in paths.items()]
+
+
 def _write_shell_plan_dir(
     registry: dict[str, Any], phase: str, files: list[str], out_dir: Path
 ) -> None:
@@ -1453,6 +1508,9 @@ def _write_shell_plan_dir(
     a side manifest. Empty plans (no steps for that file) still produce a
     zero-byte `<index>.plan`; callers check `[ -s "$plan" ]` to short-circuit
     the dispatch loop the same way they do with the single-file protocol.
+
+    `missing` lists planned tools that are not on PATH, one `tool<TAB>files`
+    line each. It exists only when there are some.
     """
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -1462,6 +1520,15 @@ def _write_shell_plan_dir(
         with target.open("wb") as handle:
             for chunk in _encode_shell_plan(records):
                 handle.write(chunk)
+
+    # Advice only: whatever goes wrong here must not stop the run itself.
+    try:
+        missing = _missing_tools(registry, phase, files, plan_items)
+    except Exception:
+        missing = []
+    if missing:
+        lines = "".join(f"{tool}\t{count}\n" for tool, count in missing)
+        (out_dir / "missing").write_text(lines)
 
     # Read-only lint may speculatively batch. Group every step across all
     # files by (adapter, config source, config path) in first-seen order, with

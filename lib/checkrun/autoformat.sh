@@ -718,6 +718,8 @@ _autoformat_main() {
   # anyway (e.g. `autoformat $(get-changed-files)` with an empty result).
   [ "$#" -eq 0 ] && return 0
 
+  _checkrun_use_mise_paths
+
   if ! command -v yq >/dev/null 2>&1; then
     # Preserve path-policy error precedence on this exceptional path. Normal
     # edit-hook calls let the registry planner resolve it without a duplicate
@@ -726,8 +728,6 @@ _autoformat_main() {
     echo "autoformat: yq is required" >&2
     return 1
   fi
-
-  _checkrun_use_mise_paths
 
   # Pre-plan all files in one Python invocation, then dispatch each file from
   # its pre-built plan. Most adapters remain sequential because some operate on
@@ -748,6 +748,7 @@ _autoformat_main() {
     else
       _autoformat_run_preplanned "$plan_dir" "$#" || rc=$?
     fi
+    _checkrun_report_missing "$plan_dir" >&2
     rm -rf "$plan_dir"
   elif [ "$plan_rc" -eq 125 ]; then
     for file in "$@"; do
