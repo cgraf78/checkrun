@@ -20,6 +20,8 @@ timing- and signal-sensitive `autolint-cancellation-test`,
   scratch-directory lifecycle invariants.
 - `verify-test` covers `checkrun verify` project discovery and JSON
   diagnostics for its explicit analyzers.
+- `start-folder-test` covers that results do not depend on the folder that
+  `format` and `lint` are called from.
 - `path-policy-test` covers user config and data directory precedence across
   shell and Python.
 - `timeout-test` covers the portable timeout fallback without GNU coreutils on

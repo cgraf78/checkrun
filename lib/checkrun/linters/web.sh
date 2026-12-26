@@ -13,13 +13,14 @@ _lint_biome() {
   # explicitly because discovery starts from the process cwd, not from $file.
   # The registry has already decided project vs fallback vs self-config-native;
   # re-walking here would make `checkrun plan` and execution disagree again.
-  local args=()
+  local args=() start
   if [ "$config_source" != "native" ] && [ -n "$config_path" ]; then
     args=(--config-path "$(dirname "$config_path")")
   fi
+  _checkrun_biome_start_into start "$file" "$config_source"
   if [ "$json" -eq 1 ]; then
     local out tool_rc
-    out=$(biome lint --reporter=json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
+    out=$(_checkrun_in "$start" biome lint --reporter=json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
     tool_rc=$?
     if [ -n "$out" ]; then
       printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
@@ -38,9 +39,9 @@ _lint_biome() {
     return "$tool_rc"
   fi
   if [ "$fix" -eq 1 ]; then
-    biome lint --write ${args[@]+"${args[@]}"} "$file"
+    _checkrun_in "$start" biome lint --write ${args[@]+"${args[@]}"} "$file"
   else
-    biome lint ${args[@]+"${args[@]}"} "$file"
+    _checkrun_in "$start" biome lint ${args[@]+"${args[@]}"} "$file"
   fi
 }
 
