@@ -33,6 +33,10 @@ AUTOLINT="$CHECKRUN_TEST_ROOT/bin/autolint"
 export CHECKRUN_CONFIG_DIR
 CHECKRUN_CONFIG_DIR=$(_checkrun_default_config_dir)
 
+# Not every machine has every tool. Drop the line that names what is missing,
+# where a test wants to see that there is no other output.
+_drop_missing_line() { sed '/^checkrun: not found, so not run: /d'; }
+
 # ---------------------------------------------------------------------------
 # Tests: CLI help
 # ---------------------------------------------------------------------------
@@ -170,7 +174,7 @@ _stdout=$("$AUTOLINT" "$_td/bad.zsh" 2>"$_td/bad.zsh.err")
 rc=$?
 set -e
 _assert_exit "zsh: exits non-zero on syntax error" 1 "$rc"
-_assert_eq "zsh: errors not on stdout" "" "$_stdout"
+_assert_eq "zsh: errors not on stdout" "" "$(_drop_missing_line <<<"$_stdout")"
 _assert_contains "zsh: errors on stderr" "parse error" "$(cat "$_td/bad.zsh.err")"
 
 cat >"$_td/bad.py" <<'EOF'
@@ -293,7 +297,8 @@ rc=$?
 set -e
 _assert_exit "parallel: second file starts before first completes" 0 "$rc"
 _assert_contains "parallel: first file observes second" "a saw b" "$output"
-_assert_eq "parallel: output preserves input order" $'a saw b\nb started' "$output"
+_assert_eq "parallel: output preserves input order" $'a saw b\nb started' \
+  "$(_drop_missing_line <<<"$output")"
 
 # The batch runner forks worker subshells. Adapters intentionally read
 # `_autolint_run`'s local `json` flag via Bash dynamic scope, so this pins the
@@ -4002,7 +4007,7 @@ _assert_eq "fix parity: f2.py fixed content" \
   "$(cat "$_fix_parity_dir/f2.py")"
 _assert_eq "fix parity: one summary line per file in order" "2" \
   "$(printf '%s\n' "$_fix_parity_out" | grep -c 'fixed')"
-_assert_eq "fix parity: stderr quiet" "" "$(cat "$_fix_parity_dir/fix.err")"
+_assert_eq "fix parity: stderr quiet" "" "$(_drop_missing_line <"$_fix_parity_dir/fix.err")"
 
 echo "=== Missing mktemp/cat/rm keeps read-only lint working ==="
 
