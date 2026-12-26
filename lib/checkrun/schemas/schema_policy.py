@@ -7,6 +7,7 @@ expand paths, matches, and schema URLs the same way.
 
 Public contract:
   - `schema_policy.py --lsp-schemas [--editor-sources]`
+  - `schema_policy.py --local-copies`
   - `load_json()`
   - `load_policy()`
   - `policy_path()`
@@ -444,6 +445,54 @@ def _vendored_ref_path(schema_file: Path, url: str) -> Path | None:
     return schema_file.parent / "refs" / host / Path(*segments)
 
 
+def local_copies(policy: dict[str, Any]) -> dict[str, str]:
+    """Return the local file for each public address that validation reads offline.
+
+    Editors know schemas by their public addresses, because files name those in
+    `$schema` and schema catalogs list them. This lets an editor read what the
+    validators read, instead of what the address serves today. It covers the
+    payloads, also by the address that a payload gives itself, and the documents
+    that they reference. Dependency-owned schemas have no public address. A file
+    that is missing or damaged is left out.
+
+    A relative reference starts from the address that a payload gives itself, and
+    is stored under that. Editors start from the address that they asked for, so
+    such a document counts below both.
+    """
+
+    copies: dict[str, str] = {}
+    own: dict[str, str] = {}
+    folders: set[Path] = set()
+    bases: set[tuple[str, str]] = set()
+    for association in _associations(policy):
+        if association.get("dependency") or not association.get("schema"):
+            continue
+        path = schema_path(policy, association)
+        folders.add(path.parent)
+        try:
+            payload = load_json(path)
+        except (OSError, ValueError):
+            continue
+        source = association.get("source")
+        identity = payload.get("$id") if isinstance(payload, dict) else None
+        for known, url in ((copies, source), (own, identity)):
+            if isinstance(url, str) and url.startswith("https://"):
+                known.setdefault(url.rstrip("#"), str(path))
+        if isinstance(identity, str) and isinstance(source, str):
+            bases.add((identity.rpartition("/")[0] + "/", source.rpartition("/")[0] + "/"))
+    for folder in sorted(folders):
+        root = folder / "refs"
+        for path in sorted(root.rglob("*")):
+            url = "https://" + path.relative_to(root).as_posix()
+            # Ask the owner of the mapping, instead of trusting its inverse.
+            if path.is_file() and _vendored_ref_path(folder / "payload", url) == path:
+                copies.setdefault(url, str(path))
+                for base, asked in bases:
+                    if url.startswith(base):
+                        own.setdefault(asked + url[len(base) :], str(path))
+    return own | copies
+
+
 def schema_url(
     policy: dict[str, Any],
     association: dict[str, Any],
@@ -619,10 +668,16 @@ def _portable_glob_to_regex(pattern: str) -> str:
 
 
 def _portable_schema_url(policy: dict[str, Any], association: dict[str, Any]) -> str | None:
-    """Return an editor schema reference without host path or process discovery."""
+    """Return an editor schema reference without host path or process discovery.
+
+    A TOML server reads the address itself, so it gets the local file. JSON and YAML
+    servers get the public address, under which schema catalogs and `$schema` lines
+    know the same schema, and ask the editor for its text (see `local_copies()`).
+    """
 
     source = association.get("source")
-    if isinstance(source, str) and source:
+    local = association.get("schema") and str(association.get("format", "")).lower() == "toml"
+    if isinstance(source, str) and source and not local:
         return _portable_home_string(source)
 
     schema = association.get("schema")
@@ -734,18 +789,25 @@ def main(argv: list[str] | None = None) -> int:
         action="store_true",
         help="prefer editor-native schema URIs such as vscode:// where present",
     )
+    parser.add_argument(
+        "--local-copies",
+        action="store_true",
+        help="emit the local file for each public schema address",
+    )
     args = parser.parse_args(argv)
 
-    if not args.lsp_schemas:
+    if args.lsp_schemas == args.local_copies:
         parser.error("one output mode is required")
 
     try:
         path = policy_path()
         policy = load_policy(path)
-        if policy is None:
-            print(json.dumps({"json": [], "yaml": {}, "toml": {}}, separators=(",", ":")))
-            return 0
-        config = lsp_schema_config(policy, editor_sources=args.editor_sources)
+        if args.local_copies:
+            config = local_copies(policy) if policy is not None else {}
+        elif policy is None:
+            config = {"json": [], "yaml": {}, "toml": {}}
+        else:
+            config = lsp_schema_config(policy, editor_sources=args.editor_sources)
     except PathPolicyError as exc:
         print(f"schema policy: {exc}", file=sys.stderr)
         return 1
