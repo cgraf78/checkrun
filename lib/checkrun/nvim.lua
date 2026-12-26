@@ -101,6 +101,9 @@ local function read_editor_metadata(opts)
   return nil
 end
 
+-- Neovim 0.13 renamed this, and a later version drops the old name.
+local uri_from_fname = vim.uri and vim.uri.from_fname or vim.uri_from_fname
+
 local function materialize_editor_url(value, opts, dependency_url_cache)
   if type(value) ~= "string" then
     return nil
@@ -120,7 +123,7 @@ local function materialize_editor_url(value, opts, dependency_url_cache)
       return nil
     end
     local path = opts.resolve_dependency(dependency, asset)
-    dependency_url_cache[value] = path and vim.uri_from_fname(path) or false
+    dependency_url_cache[value] = path and uri_from_fname(path) or false
     return dependency_url_cache[value] or nil
   elseif value:sub(1, 7) == "shdeps:" then
     return nil
@@ -128,7 +131,7 @@ local function materialize_editor_url(value, opts, dependency_url_cache)
 
   local home = opts.home or vim.env.HOME or os.getenv("HOME") or ""
   if value == "file://$HOME" or value:sub(1, 13) == "file://$HOME/" then
-    return vim.uri_from_fname(expand_home(value:sub(8), home))
+    return uri_from_fname(expand_home(value:sub(8), home))
   end
   return expand_home(value, home)
 end
