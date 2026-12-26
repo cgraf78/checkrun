@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Verify with the real tools that the samples in fixtures/surfaces.sh have the
+# same findings and the same bytes from every start folder, alone and together.
+# Consumers run the same samples through their own surfaces: edit hooks, commit
+# gates and editors.
+
+set -o pipefail
+export NO_COLOR=1
+
+CHECKRUN_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+CHECKRUN_REPO_ROOT="$(cd -- "$CHECKRUN_TEST_DIR/.." && pwd -P)"
+
+# shellcheck source=../helpers.sh
+. "$CHECKRUN_TEST_DIR/helpers.sh"
+
+echo "=== surfaces ==="
+
+root=$(cd -- "$(_tmpdir)" && pwd -P)
+"$CHECKRUN_TEST_DIR/fixtures/surfaces.sh" "$root" >/dev/null
+export CHECKRUN_CONFIG_DIR=$root/config
+# zizmor does not start with an empty token, which CI sets.
+unset CHECKRUN_SCHEMA_POLICY_REQUIRED GH_TOKEN GITHUB_TOKEN ZIZMOR_GITHUB_TOKEN
+repo=$root/repo
+git -C "$repo" add --all
+files=()
+while IFS= read -r file; do files+=("$file"); done < <(git -C "$repo" ls-files)
+
+# Findings of tools that this machine has. Checkrun looks for mise's tools beside
+# PATH, unless a setting of mise is in the environment.
+export MISE_OFFLINE=1
+has() { command -v "$1" >/dev/null 2>&1; }
+expected=$root/expected
+while IFS=$'\t' read -r file line tool code; do
+  ! has "$tool" || printf '%s\t%s\t%s\t%s\n' "$file" "$line" "$tool" "$code"
+done <"$root/findings" >"$expected"
+
+# Run command $1 with the arguments from $3 on in every repository-relative file:
+# $2 is `root`, `own` for each file from its own folder, or `elsewhere`.
+_each() {
+  local command=$1 start=$2 file
+  shift 2
+  case $start in
+    root) (cd -- "$repo" && "$CHECKRUN_REPO_ROOT/bin/$command" "$@" "${files[@]}") ;;
+    elsewhere) (cd / && "$CHECKRUN_REPO_ROOT/bin/$command" "$@" "${files[@]/#/$repo/}") ;;
+    own)
+      for file in "${files[@]}"; do
+        (cd -- "$(dirname -- "$repo/$file")" &&
+          "$CHECKRUN_REPO_ROOT/bin/$command" "$@" "${file##*/}")
+      done
+      ;;
+  esac 2>/dev/null
+}
+
+for start in root own elsewhere; do
+  _each autolint "$start" --json |
+    jq -r --arg repo "$repo/" '[(.path | ltrimstr($repo)), .line, .source, .code] | @tsv' |
+    LC_ALL=C sort >"$root/$start.findings"
+  _assert_eq "lint from $start: the expected findings" \
+    "$(cat "$expected")" "$(cat "$root/$start.findings")"
+done
+
+for start in root own elsewhere; do
+  _each autoformat "$start"
+  git -C "$repo" diff >"$root/$start.diff"
+  git -C "$repo" checkout --quiet -- .
+done
+_assert_eq "format from the own folder: the same bytes as from the root" \
+  "$(cat "$root/root.diff")" "$(cat "$root/own.diff")"
+_assert_eq "format from elsewhere: the same bytes as from the root" \
+  "$(cat "$root/root.diff")" "$(cat "$root/elsewhere.diff")"
+
+changes=$(cat "$root/root.diff")
+if has stylua; then
+  _assert_contains "format: the project's own config counts" "+   print(1)" "$changes"
+fi
+if has taplo; then
+  _assert_contains "format: a file is formatted" "+a = 1" "$changes"
+  _assert_not_contains "format: an excluded file is not" "vendor/kept.toml" "$changes"
+fi
+if has ruff; then
+  _assert_contains "format: a program is known by its first line" "+x = 1" "$changes"
+fi
+
+_test_summary

@@ -20,6 +20,7 @@ program	lib/checkrun/linters/web.sh
 program	lib/checkrun/mise-paths.sh
 program	share/checkrun/shell.sh
 program	test/checkrun-test
+program	test/fixtures/surfaces.sh
 program	test/helpers.sh
 program	test/run-suites
 program	test/suites/autoformat-test
@@ -45,6 +46,7 @@ program	test/suites/runner-test
 program	test/suites/schema-lint-test
 program	test/suites/schema-refresh-test
 program	test/suites/start-folder-test
+program	test/suites/surfaces-test
 program	test/suites/timeout-test
 program	test/suites/tmux-lint-test
 program	test/suites/verify-cancellation-test
