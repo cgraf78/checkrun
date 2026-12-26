@@ -1198,6 +1198,42 @@ def capabilities(registry: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _config_fallbacks(registry: dict[str, Any]) -> dict[str, str]:
+    """Name the config file that each policy falls back to, where it exists.
+
+    An editor that starts a tool of its own can so give it the same fallback.
+    HOME stays a placeholder, as everywhere in the editor metadata.
+    """
+
+    try:
+        root = _config_root()
+    except checkrun_paths.PathPolicyError:
+        return {}
+    try:
+        home = checkrun_paths.home_dir()
+    except checkrun_paths.PathPolicyError:
+        home = None
+    fallbacks = {}
+    for name, policy in sorted(registry["configPolicies"].items()):
+        fallback = policy.get("fallback")
+        if not fallback:
+            continue
+        # The same path as in a plan: dotfiles link single files, and a config
+        # can name another one beside the real file.
+        candidate = (root / fallback["file"]).resolve(strict=False)
+        try:
+            if not candidate.is_file():
+                continue
+        except OSError:
+            # Before Python 3.14, a folder that cannot be read raises.
+            continue
+        if home is not None and candidate.is_relative_to(home):
+            fallbacks[name] = f"$HOME/{candidate.relative_to(home).as_posix()}"
+        else:
+            fallbacks[name] = str(candidate)
+    return fallbacks
+
+
 def editor_metadata(registry: dict[str, Any]) -> dict[str, Any]:
     """Return portable, versioned metadata for editor configuration generation."""
 
@@ -1210,6 +1246,7 @@ def editor_metadata(registry: dict[str, Any]) -> dict[str, Any]:
     return {
         "version": 1,
         "capabilities": capabilities(registry),
+        "configFallbacks": _config_fallbacks(registry),
         "schemas": schemas,
     }
 

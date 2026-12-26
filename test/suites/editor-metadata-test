@@ -128,6 +128,44 @@ else
   _fail "editor metadata: missing HOME changes portable output"
 fi
 
+# The fallback files follow the config directory, and only existing ones count.
+fallbacks() {
+  local name=$1 want=$2
+  shift 2
+  _assert_eq "editor metadata: $name" "$want" "$(
+    env "$@" CHECKRUN_SCHEMA_ASSOCIATIONS="$_policy" PATH="$_mock:$PATH" \
+      "$CHECKRUN" editor-metadata --json 2>&1 |
+      python3 -c 'import json, sys; print(json.dumps(json.load(sys.stdin)["configFallbacks"]))'
+  )"
+}
+# macOS reaches its temporary folder through a link, and a plan names real paths.
+_real_td=$(cd "$_td" && pwd -P)
+fallback_home="$_td/fallback home"
+mkdir -p "$fallback_home/.config/checkrun" "$_td/elsewhere/checkrun"
+touch "$fallback_home/.config/checkrun/ruff.toml" "$_td/elsewhere/checkrun/shellcheckrc"
+# shellcheck disable=SC2016 # The placeholder is meant literally.
+fallbacks "a fallback below HOME keeps the placeholder" \
+  '{"ruff-format": "$HOME/.config/checkrun/ruff.toml", "ruff-lint": "$HOME/.config/checkrun/ruff.toml"}' \
+  -u CHECKRUN_CONFIG_DIR -u XDG_CONFIG_HOME HOME="$fallback_home"
+fallbacks "a fallback elsewhere has its full path" \
+  "{\"shellcheck\": \"$_real_td/elsewhere/checkrun/shellcheckrc\"}" \
+  -u CHECKRUN_CONFIG_DIR XDG_CONFIG_HOME="$_td/elsewhere" HOME="$fallback_home"
+mkdir -p "$_td/linked/.config/checkrun" "$_td/target" "$_td/linked/.config/checkrun/ruff.toml"
+touch "$_td/target/biome.json"
+ln -s "$_td/target/biome.json" "$_td/linked/.config/checkrun/biome.json"
+fallbacks "a linked config is the real file, and a folder is none" \
+  "{\"biome-format\": \"$_real_td/target/biome.json\", \"biome-lint\": \"$_real_td/target/biome.json\"}" \
+  -u CHECKRUN_CONFIG_DIR -u XDG_CONFIG_HOME HOME="$_td/linked"
+ln -s "$fallback_home" "$_td/home link"
+# shellcheck disable=SC2016 # The placeholder is meant literally.
+fallbacks "a linked HOME keeps the placeholder" \
+  '{"ruff-format": "$HOME/.config/checkrun/ruff.toml", "ruff-lint": "$HOME/.config/checkrun/ruff.toml"}' \
+  -u CHECKRUN_CONFIG_DIR XDG_CONFIG_HOME="$_td/home link/.config" HOME="$_td/home link"
+fallbacks "without config files there is no fallback" '{}' \
+  CHECKRUN_CONFIG_DIR="$_td/empty" HOME="$fallback_home"
+fallbacks "without any config directory there is no fallback" '{}' \
+  -u CHECKRUN_CONFIG_DIR -u XDG_CONFIG_HOME -u HOME
+
 python3 - "$output_one" "$capabilities_output" "$_td" "$CHECKRUN_REPO_ROOT" <<'PY'
 import json
 import sys

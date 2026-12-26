@@ -90,6 +90,11 @@ cat >"$editor_metadata" <<'JSON'
       "custom": {"filename": {}, "extension": {}, "patterns": []}
     }
   },
+  "configFallbacks": {
+    "outside": "/etc/tool.toml",
+    "ruff-lint": "$HOME/.config/checkrun/ruff.toml",
+    "wrong": 1
+  },
   "schemas": {
     "json": [
       {
@@ -198,6 +203,13 @@ local materialized = checkrun_nvim.editor_metadata({
 })
 assert_eq("editor metadata version", 1, materialized.version)
 assert_eq("editor metadata capabilities", "lua", materialized.capabilities.filetypes.format[1])
+assert_eq(
+  "editor metadata expands HOME in config fallbacks",
+  "/tmp/home +#%.test/.config/checkrun/ruff.toml",
+  materialized.config_fallbacks["ruff-lint"]
+)
+assert_eq("editor metadata keeps other paths", "/etc/tool.toml", materialized.config_fallbacks.outside)
+assert_eq("editor metadata drops a fallback that is no path", nil, materialized.config_fallbacks.wrong)
 assert_eq("editor metadata drops malformed dependency URLs", 1, #materialized.schemas.json)
 assert_eq("editor metadata resolves each dependency URL once", 1, dependency_calls)
 assert_eq(
@@ -246,6 +258,7 @@ assert_eq(
   0,
   #invalid_materialized.capabilities.filetypes.format
 )
+assert_eq("invalid editor metadata has no fallbacks", nil, next(invalid_materialized.config_fallbacks))
 assert_eq("invalid editor metadata has empty JSON schemas", 0, #invalid_materialized.schemas.json)
 
 local before_init = checkrun_nvim.yaml_before_init({

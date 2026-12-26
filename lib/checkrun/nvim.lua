@@ -27,6 +27,7 @@ local empty_capabilities = {
 local empty_editor_metadata = {
   version = 1,
   capabilities = empty_capabilities,
+  config_fallbacks = {},
   schemas = {
     json = {},
     yaml = {},
@@ -184,6 +185,16 @@ local function materialize_editor_schemas(schemas, opts)
     end
   end
 
+  return result
+end
+
+local function materialize_config_fallbacks(fallbacks, home)
+  local result = {}
+  for policy, path in pairs(type(fallbacks) == "table" and fallbacks or {}) do
+    if type(path) == "string" then
+      result[policy] = expand_home(path, home)
+    end
+  end
   return result
 end
 
@@ -377,7 +388,9 @@ end
 ---
 --- @param opts table|nil Options: direct `metadata`, file `path`, `home`, and
 ---   `resolve_dependency(dependency, asset)` returning a local path or nil.
---- @return table metadata Materialized capabilities and schema configuration.
+--- @return table metadata Materialized capabilities, schema configuration, and
+---   `config_fallbacks`: the file that each Checkrun config policy falls back to,
+---   by the policy's name in the registry.
 function M.editor_metadata(opts)
   opts = opts or {}
   local metadata = read_editor_metadata(opts)
@@ -389,6 +402,10 @@ function M.editor_metadata(opts)
     version = 1,
     capabilities = type(metadata.capabilities) == "table" and deepcopy(metadata.capabilities)
       or deepcopy(empty_capabilities),
+    config_fallbacks = materialize_config_fallbacks(
+      metadata.configFallbacks,
+      opts.home or vim.env.HOME or os.getenv("HOME") or ""
+    ),
     schemas = materialize_editor_schemas(metadata.schemas, opts),
   }
 end

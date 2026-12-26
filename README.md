@@ -193,7 +193,9 @@ stable execution-plan API for integrations that need to inspect Checkrun
 decisions without running tools.
 `checkrun editor-metadata --json` combines those capabilities with the active
 policy's LSP schema configuration in a versioned, deterministic object for
-update-time editor cache generation. Unlike the live schema projection, it does
+update-time editor cache generation. Its `configFallbacks` names the config file
+that each policy falls back to, where that file existed at that time, so that a
+language server can use the same one. A project's own config still comes first. Unlike the live schema projection, it does
 not resolve dependency assets or expand host paths: `$HOME` remains a literal
 placeholder and dependency assets use
 `shdeps:<dependency>/<repository-relative-asset>`.
@@ -312,7 +314,8 @@ checkrun editor-metadata --json
 ```
 
 The editor metadata object has version `1`, with the existing versioned
-capability object under `capabilities` and portable LSP maps under `schemas`.
+capability object under `capabilities`, portable LSP maps under `schemas`, and
+the fallback config files under `configFallbacks`, by the policy's name.
 Consumers materialize it while generating their local cache: replace `$HOME` in
 ordinary paths and URLs, regex-escape HOME when replacing it in TOML pattern
 keys, and resolve each `shdeps:` reference through `shdeps dep-file` before
@@ -340,7 +343,8 @@ local yaml_before_init = checkrun_nvim.yaml_before_init({
 Public functions:
 
 - `editor_metadata(opts)` reads direct or file-backed portable editor metadata,
-  expands `$HOME`, resolves dependency schema assets through a caller callback,
+  expands `$HOME`, also in the `config_fallbacks` that name each policy's
+  fallback config file, resolves dependency schema assets through a caller callback,
   URI-encodes local files, and regex-escapes TOML association keys.
 - `capabilities(opts)` reads and normalizes `checkrun capabilities --json`.
 - `filetypes(opts)` converts Checkrun custom filetype metadata into
