@@ -35,6 +35,7 @@ program	test/suites/git-fixture-isolation-test
 program	test/suites/harness-test
 program	test/suites/hook-performance-test
 program	test/suites/install-test
+program	test/suites/linter-failure-test
 program	test/suites/linter-probes-test
 program	test/suites/manpage-test
 program	test/suites/mise-paths-test

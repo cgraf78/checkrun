@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154
+# shellcheck disable=SC2016,SC2154  # jq programs in single quotes; caller's flags
 # Build-system and container lint adapters.
 #
 # Adapter helpers read the current invocation's dynamically scoped `fix`/`json`
@@ -9,42 +9,43 @@ _lint_buildifier() {
   local file="$1"
   command -v buildifier &>/dev/null || return 0
   if [ "$json" -eq 1 ]; then
-    local out err_out tool_rc
-    # buildifier writes parse errors to stderr but lint warnings to JSON stdout.
-    # Keep both paths visible in unified JSON mode.
-    err_out=$(mktemp 2>/dev/null || echo "")
-    if [ -n "$err_out" ]; then
-      out=$(buildifier --lint=warn --format=json --mode=check "$file" 2>"$err_out")
-    else
-      out=$(buildifier --lint=warn --format=json --mode=check "$file" 2>/dev/null)
+    local out err rc=0 tool_rc
+    _capture_into out err buildifier --lint=warn --format=json --mode=check "$file" || rc=$?
+    # With `--format=json` buildifier returns 0 whatever it finds. Take the status
+    # from the report: 1 for a file that it cannot parse, 4 for warnings, as in
+    # text mode. Missing formatting alone has no record; that is the formatter's.
+    tool_rc=$rc
+    if [ "$rc" -eq 0 ] && [ -n "$out" ]; then
+      if printf '%s' "$out" | jq -e 'any(.files[]?; .valid == false)' >/dev/null 2>&1; then
+        rc=1
+        # Only standard error says where: `FILE:LINE:COL: message`.
+        if [[ "$err" =~ :([0-9]+):([0-9]+):\ ([^$'\n']+) ]]; then
+          jq -cn --arg path "$file" --arg message "${BASH_REMATCH[3]}" \
+            --argjson line "${BASH_REMATCH[1]}" --argjson col "${BASH_REMATCH[2]}" \
+            '{$path, $line, $col, severity: "error", $message, source: "buildifier"}'
+          return 1
+        fi
+      elif printf '%s' "$out" | jq -e 'any(.files[]?; .warnings | length > 0)' >/dev/null 2>&1; then
+        rc=4
+      fi
     fi
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        .files[]?.warnings[]? | {
-          path: $path,
-          line: .start.line,
-          col: .start.column,
-          end_line: .end.line,
-          end_col: .end.column,
-          severity: "warning",
-          code: .category,
-          message: .message,
-          source: "buildifier"
-        }'
+    _lint_json_report buildifier "$file" "$rc" "$out" "$err" '
+      .files[]?.warnings[]? | {
+        path: $path,
+        line: .start.line,
+        col: .start.column,
+        end_line: .end.line,
+        end_col: .end.column,
+        severity: "warning",
+        code: .category,
+        message: .message,
+        source: "buildifier"
+      }'
+    # Warnings must not hide that it failed as well.
+    if [ "$tool_rc" -ne 0 ] && [[ "$out" == *'"category"'* ]]; then
+      _emit_tool_failure buildifier "$file" "$tool_rc" "$err"
     fi
-    # Surface stderr whenever buildifier failed, regardless of whether lint
-    # warnings were also produced. Previously this only fired when there were
-    # no warnings, which masked real parse/IO errors any time buildifier
-    # happened to emit at least one warning alongside the failure.
-    if [ "$tool_rc" -ne 0 ] && [ -n "$err_out" ] && [ -s "$err_out" ]; then
-      local msg
-      msg=$(head -1 "$err_out")
-      _emit_synth_error "$file" "$msg" "buildifier"
-    fi
-    [ -n "$err_out" ] && rm -f "$err_out"
-    [ "$tool_rc" -ne 0 ] && return "$tool_rc"
-    return 0
+    return "$rc"
   fi
   if [ "$fix" -eq 1 ]; then
     buildifier --lint=fix "$file"
@@ -52,6 +53,15 @@ _lint_buildifier() {
     buildifier --lint=warn --mode=check "$file"
   fi
 }
+
+# Run checkmake in the Makefile's directory $1 so include paths and target names
+# match a developer's manual invocation. The registry has resolved config paths
+# before. A project there can have its own mise versions, so let the shim decide.
+_checkmake_in() (
+  cd "$1" || exit
+  shift
+  PATH=${CHECKRUN_SHIM_PATH:-$PATH} checkmake "$@"
+)
 
 _lint_checkmake() {
   # Dispatch passes (file, dir, config_source, config_path) to every lint
@@ -63,18 +73,11 @@ _lint_checkmake() {
   command -v checkmake &>/dev/null || return 0
 
   local args=()
-  # Run from the Makefile directory so include paths and target names match a
-  # developer's manual invocation. Config paths are resolved by the registry
-  # before this adapter changes cwd. A project there can have its own mise
-  # versions, so let the shim decide.
   [ -n "$config_path" ] && args=(--config "$config_path")
 
   if [ "$json" -eq 1 ]; then
-    local out tool_rc
-    out=$(cd "$dir" && PATH=${CHECKRUN_SHIM_PATH:-$PATH} checkmake --output json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" '.[]? | {
+    _lint_json_command checkmake "$file" '
+      .[]? | {
         path: $path,
         line: (.line_number // 1),
         col: 1,
@@ -82,12 +85,12 @@ _lint_checkmake() {
         code: .rule,
         message: .violation,
         source: "checkmake"
-      }'
-    fi
-    return "$tool_rc"
+      }' \
+      _checkmake_in "$dir" --output json ${args[@]+"${args[@]}"} "$file"
+    return
   fi
 
-  (cd "$dir" && PATH=${CHECKRUN_SHIM_PATH:-$PATH} checkmake ${args[@]+"${args[@]}"} "$file")
+  _checkmake_in "$dir" ${args[@]+"${args[@]}"} "$file"
 }
 
 _lint_cmake() {
@@ -105,7 +108,7 @@ _lint_cmake() {
 _lint_dockerfile() {
   # Positional contract from _lint_dispatch: $1 file, $2 dir, $3 config_source,
   # $4 config_path. hadolint reads its config from -c regardless of source.
-  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" rc=0 out tool_rc
+  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" rc=0
   local args=()
 
   command -v hadolint &>/dev/null || return 0
@@ -116,21 +119,17 @@ _lint_dockerfile() {
   [ -n "$config_path" ] && args=(-c "$config_path")
 
   if [ "$json" -eq 1 ]; then
-    out=$(hadolint --format=json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ] && [ "$out" != "[]" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        .[]? | {
-          path: $path,
-          line: .line,
-          col: .column,
-          severity: sev(.level),
-          code: .code,
-          message: .message,
-          source: "hadolint"
-        }'
-    fi
-    [ "$tool_rc" -ne 0 ] && rc=$tool_rc
+    _lint_json_command hadolint "$file" '
+      .[]? | {
+        path: $path,
+        line: .line,
+        col: .column,
+        severity: sev(.level),
+        code: .code,
+        message: .message,
+        source: "hadolint"
+      }' \
+      hadolint --format=json ${args[@]+"${args[@]}"} "$file" || rc=$?
   else
     hadolint ${args[@]+"${args[@]}"} "$file" || rc=$?
   fi
