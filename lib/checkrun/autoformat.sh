@@ -230,6 +230,40 @@ _format_sh_zsh() {
   _format_sh "$1" "$2" "zsh" "${3:-}" "${4:-}"
 }
 
+# Print mode and name of each file. GNU and BusyBox first, then BSD.
+_file_modes() {
+  stat -L -c '%a %n' "$@" 2>/dev/null || stat -L -f '%Lp %N' "$@" 2>/dev/null
+}
+
+# Run COMMAND... -- FILE... without the `--`, and give the files their modes back:
+# `clang-format -i` replaces a changed file by a new one with the default mode,
+# so a script would lose its executable bit and a private file its privacy.
+_keep_modes() {
+  local command=() files=() modes line mode="" default rc
+  while [ "$1" != -- ]; do
+    command+=("$1")
+    shift
+  done
+  shift
+  modes=$(_file_modes "$@")
+  "${command[@]}" "$@"
+  rc=$?
+  # A needless chmod would make Git read clean files again.
+  [ "$modes" != "$(_file_modes "$@")" ] || return "$rc"
+  printf -v default '%o' "$((0666 & ~0$(umask)))"
+  # One chmod for neighbours with the same mode, none for the default one.
+  while IFS= read -r line; do
+    if [ "${line%% *}" != "$mode" ]; then
+      [ "${#files[@]}" -eq 0 ] || chmod "$mode" "${files[@]}" 2>/dev/null
+      files=()
+      mode=${line%% *}
+    fi
+    [ -z "$mode" ] || [ "$mode" = "$default" ] || files+=("${line#* }")
+  done <<<"$modes"
+  [ "${#files[@]}" -eq 0 ] || chmod "$mode" "${files[@]}" 2>/dev/null
+  return "$rc"
+}
+
 _format_clang() {
   local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" args=()
   command -v clang-format &>/dev/null || return 0
@@ -240,7 +274,7 @@ _format_clang() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args=(-style="file:$config_path")
   fi
-  _run_fmt clang-format -i ${args[@]+"${args[@]}"} "$file"
+  _keep_modes _run_fmt clang-format -i ${args[@]+"${args[@]}"} -- "$file"
 }
 
 _format_clang_batch() {
@@ -252,7 +286,7 @@ _format_clang_batch() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args=(-style="file:$config_path")
   fi
-  if _try_fmt_batch clang-format -i ${args[@]+"${args[@]}"} "$@"; then
+  if _keep_modes _try_fmt_batch clang-format -i ${args[@]+"${args[@]}"} -- "$@"; then
     return 0
   fi
 
@@ -293,6 +327,59 @@ _format_stylua_batch() {
   done
 }
 
+# Print those of the Rust files that may declare a module in a file of its own:
+# `mod name;`, but not `mod name {`. A comment that looks like one does no harm.
+_rust_module_parents() {
+  grep -lE '(^|[^[:alnum:]_])mod[[:space:]]*($|/|[[:space:]][[:space:]]*[^[:space:];{/]+[[:space:]]*($|[;/]))' \
+    -- "$@" 2>/dev/null
+}
+
+# Whether two files have the same text. `cmp` is one process instead of four, but
+# some systems do not have it.
+_same_text() {
+  if command -v cmp >/dev/null 2>&1; then
+    cmp -s -- "$1" "$2"
+    return
+  fi
+  # The dot keeps newlines at the end, which a command substitution would drop.
+  [ "$(cat -- "$1" && echo .)" = "$(cat -- "$2" && echo .)" ]
+}
+
+# Format Rust file $1, which declares modules, and no other; the other arguments
+# are for rustfmt. Given a path, rustfmt also rewrites the files of the modules,
+# which another agent may be editing or `format-ignore` may exclude, and it fails
+# when one of them is missing or half written. On standard input it takes the file
+# alone. It then looks for rustfmt.toml from its working directory.
+_rustfmt_parent() {
+  local file="$1" dir work="" err rc=0
+  shift
+  if ! work=$(mktemp -d 2>/dev/null) || ! cp -- "$file" "$work/in" 2>/dev/null; then
+    [ -z "$work" ] || rm -rf "$work"
+    _run_fmt rustfmt "$@" "$file"
+    return
+  fi
+  _checkrun_path_dir dir "$file"
+  _checkrun_in "$dir" rustfmt "$@" <"$work/in" >"$work/out" 2>"$work/err" || rc=$?
+  if [ "$rc" -ne 0 ]; then
+    err=$(cat "$work/err")
+    printf '%s\n' "${err//<stdin>/"$file"}" >&2
+  elif [ -s "$work/out" ] && ! _same_text "$work/in" "$work/out" && _same_text "$work/in" "$file"; then
+    # Written in place, which keeps mode and links. A file that was saved again
+    # in the meantime stays as it is, and so does one that came back empty.
+    if ! cp -- "$work/out" "$file"; then
+      rc=1
+      # Read-only files are untouched. When the disk is full, the old text needs
+      # no more room than before.
+      if ! _same_text "$work/in" "$file" && ! cp -- "$work/in" "$file"; then
+        echo "autoformat: $file is damaged; its text is in $work/in" >&2
+        return 1
+      fi
+    fi
+  fi
+  rm -rf "$work"
+  return "$rc"
+}
+
 _format_rustfmt() {
   local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}"
   local args=() cargo_edition
@@ -305,12 +392,16 @@ _format_rustfmt() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args+=(--config-path "$config_path")
   fi
-  _run_fmt rustfmt ${args[@]+"${args[@]}"} "$file"
+  if _rust_module_parents "$file" >/dev/null; then
+    _rustfmt_parent "$file" ${args[@]+"${args[@]}"}
+  else
+    _run_fmt rustfmt ${args[@]+"${args[@]}"} "$file"
+  fi
 }
 
 _format_rustfmt_batch() {
   local config_source="$1" config_path="$2" file dir
-  local args=() cargo_edition
+  local args=() plain=() parents logs count=0 i cargo_edition
   shift 2
   command -v rustfmt &>/dev/null || return 0
 
@@ -322,6 +413,33 @@ _format_rustfmt_batch() {
   [ -n "$cargo_edition" ] && args+=(--edition "$cargo_edition")
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args+=(--config-path "$config_path")
+  fi
+
+  # Files that declare modules need a process each, eight at a time; their messages
+  # keep the order. The others share one process.
+  parents=$'\n'$(_rust_module_parents "$@")$'\n'
+  if [ "$parents" != $'\n\n' ]; then
+    logs=$(mktemp -d 2>/dev/null) || logs=""
+    for file in "$@"; do
+      if [[ "$parents" == *$'\n'"$file"$'\n'* ]]; then
+        if [ -z "$logs" ]; then
+          _rustfmt_parent "$file" ${args[@]+"${args[@]}"} || true
+          continue
+        fi
+        _rustfmt_parent "$file" ${args[@]+"${args[@]}"} 2>"$logs/$count" &
+        count=$((count + 1))
+        [ $((count % 8)) -ne 0 ] || wait
+      else
+        plain+=("$file")
+      fi
+    done
+    wait
+    for ((i = 0; i < count; i++)); do
+      cat "$logs/$i" >&2
+    done
+    [ -z "$logs" ] || rm -rf "$logs"
+    [ "${#plain[@]}" -gt 0 ] || return 0
+    set -- "${plain[@]}"
   fi
   if _try_fmt_batch rustfmt ${args[@]+"${args[@]}"} "$@"; then
     return 0
@@ -358,7 +476,9 @@ _format_biome() {
   # `biome check --write --linter-enabled=false` runs formatter + assist
   # (organize imports etc.) but skips lint fixes. Autolint owns lint fixes so
   # save-time formatting never applies broader behavior-changing rewrites.
-  _run_fmt _checkrun_in "$start" biome check --write --linter-enabled=false \
+  # Biome skips lock files such as package-lock.json by itself, and calls it an
+  # error when no other file is left.
+  _run_fmt _checkrun_in "$start" biome check --write --linter-enabled=false --no-errors-on-unmatched \
     ${args[@]+"${args[@]}"} "$file"
 }
 
