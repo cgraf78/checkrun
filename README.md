@@ -441,6 +441,12 @@ single config root is intentional: several backends,
 including Ruff, Biome, Rubocop, Rumdl, and Taplo, use one policy file for both
 formatting and linting.
 
+A project's own config is looked for from the folder of the file upwards. It
+replaces the global one, except for typos: both apply, so the
+`typos.toml` or `.typos.toml` of a project lists only its own words and patterns.
+For a word or a setting such as `locale` that is in both, the global one wins.
+Keep the global file to what holds everywhere.
+
 Ignore policy can be phase-specific. `ignore` remains the backward-compatible
 all-phase skip. Use `format-ignore` to skip formatting only, `lint-ignore` to
 skip every lint phase, `spell-ignore` to skip only `typos`, `schema-ignore` to

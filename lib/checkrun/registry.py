@@ -81,6 +81,10 @@ _SchemaContext = tuple[Any, dict[str, Any] | None, _SchemaMatchers | None]
 _INVALID_CONFIG_DOCUMENT = object()
 
 
+# A start folder, and per probe its file name and what it must contain.
+_ConfigWalk = tuple[Path, tuple[tuple[str, ...], ...]]
+
+
 class _PlanningContext:
     """Filesystem snapshots shared only by one top-level planning operation.
 
@@ -93,7 +97,7 @@ class _PlanningContext:
     """
 
     def __init__(self) -> None:
-        self.config_walks: dict[tuple[Path, str], Path | None] = {}
+        self.config_walks: dict[_ConfigWalk, tuple[Path, dict[str, Any]] | None] = {}
         self.config_documents: dict[tuple[Path, str], Any] = {}
         self.ignore_patterns: dict[Path, list[str] | None] = {}
         self._config_root: Path | None = None
@@ -715,40 +719,6 @@ def _config_root() -> Path:
     return checkrun_paths.config_dir()
 
 
-def _walk_config(dir_path: Path, filename: str) -> Path | None:
-    # Project-local policy must win over personal fallback policy. Walking from
-    # the target file directory also avoids long-lived editor/agent cwd leaking
-    # into config selection.
-    #
-    # NOTE: the walk is intentionally unbounded — it ascends to the filesystem
-    # root. That mirrors how project tools (ruff, biome, …) discover their own
-    # configs, but it also means a stray config file at $HOME (e.g.
-    # ~/.shellcheckrc) will be picked up by ANY file under $HOME that has no
-    # closer project config. If you want personal fallback policy, prefer
-    # putting it under $CHECKRUN_CONFIG_DIR so the registry can make
-    # the source explicit instead of relying on the walk's accidental reach.
-    current = dir_path.resolve(strict=False)
-    previous: Path | None = None
-    while current != previous:
-        candidate = current / filename
-        if candidate.is_file():
-            return candidate.resolve(strict=False)
-        if current.parent == current:
-            break
-        previous = current
-        current = current.parent
-    return None
-
-
-def _cached_config_walk(context: _PlanningContext, dir_path: Path, filename: str) -> Path | None:
-    # _plan_file normalizes every target once. Re-resolving this directory for
-    # every policy probe would turn a five-entry cache into 5N realpath calls.
-    key = (dir_path, filename)
-    if key not in context.config_walks:
-        context.config_walks[key] = _walk_config(dir_path, filename)
-    return context.config_walks[key]
-
-
 def _lookup_path(data: Any, query: list[str]) -> Any:
     node = data
     for part in query:
@@ -772,13 +742,58 @@ def _probe_contains(path: Path, contains: dict[str, Any], context: _PlanningCont
                 data = json.loads(path.read_text(encoding="utf-8"))
             else:
                 data = _INVALID_CONFIG_DOCUMENT
-        except (OSError, JSONDecodeError, tomllib.TOMLDecodeError):
+        except (OSError, UnicodeDecodeError, JSONDecodeError, tomllib.TOMLDecodeError):
             data = _INVALID_CONFIG_DOCUMENT
         context.config_documents[key] = data
     data = context.config_documents[key]
     if data is _INVALID_CONFIG_DOCUMENT:
         return False
     return _lookup_path(data, [str(item) for item in contains["query"]]) is not None
+
+
+def _nearest_config(
+    probes: list[dict[str, Any]], file_dir: Path, context: _PlanningContext
+) -> tuple[Path, dict[str, Any]] | None:
+    """Return the first of the config files `probes` in the nearest folder that
+    has any of them, starting at `file_dir`, and its probe.
+
+    Project-local policy must win over personal fallback policy. Walking from the
+    target file's directory also avoids long-lived editor/agent cwd leaking into
+    config selection.
+
+    NOTE: the walk is intentionally unbounded: it ascends to the filesystem root.
+    That mirrors how project tools (ruff, biome, ...) discover their own configs,
+    but it also means a stray config file at $HOME (e.g. ~/.shellcheckrc) will be
+    picked up by ANY file under $HOME that has no closer project config. If you
+    want personal fallback policy, prefer putting it under $CHECKRUN_CONFIG_DIR so
+    the registry can make the source explicit instead of relying on the walk's
+    accidental reach.
+    """
+
+    # Policies of one tool share their probes, and files share their folders.
+    # Without this, a large file set repeats the same few walks for every file.
+    names = tuple(
+        (probe["file"], *probe["contains"]["query"]) if "contains" in probe else (probe["file"],)
+        for probe in probes
+    )
+    key = (file_dir, names)
+    if key in context.config_walks:
+        return context.config_walks[key]
+    found = None
+    start = file_dir.resolve(strict=False)
+    for folder in (start, *start.parents):
+        for probe in probes:
+            candidate = folder / probe["file"]
+            if not candidate.is_file():
+                continue
+            candidate = candidate.resolve(strict=False)
+            if "contains" not in probe or _probe_contains(candidate, probe["contains"], context):
+                found = (candidate, probe)
+                break
+        if found:
+            break
+    context.config_walks[key] = found
+    return found
 
 
 def _resolve_config(
@@ -794,17 +809,39 @@ def _resolve_config(
         return {"source": "native"}
     policy = registry["configPolicies"][policy_name]
     file_dir = path.parent
-    for probe in policy.get("project", []):
-        found = _cached_config_walk(context, file_dir, probe["file"])
-        if not found:
-            continue
-        if "contains" in probe and not _probe_contains(found, probe["contains"], context):
-            continue
+    fallback = policy.get("fallback")
+    probes = policy.get("project", [])
+    if policy.get("nameBeforePlace") is True:
+        walks = (_nearest_config([probe], file_dir, context) for probe in probes)
+        match = next((walk for walk in walks if walk), None)
+    else:
+        match = _nearest_config(probes, file_dir, context)
+    if match:
+        found, probe = match
         if policy.get("selfConfigGuard") is True and found == path:
             return {"policy": policy_name, "source": "native", "path": str(found)}
-        return {"policy": policy_name, "source": "project", "path": str(found)}
+        project = {"policy": policy_name, "source": "project", "path": str(found)}
+        if policy.get("addsFallback") is True and "contains" in probe:
+            # A table in another program's file is for the tool to find.
+            project["source"] = "native"
+        if not (fallback and policy.get("addsFallback") is True):
+            return project
+        # The tool reads the project's config itself and adds the one that it is
+        # given, so passing the fallback applies both.
+        try:
+            candidate = (context.config_root() / fallback["file"]).resolve(strict=False)
+        except checkrun_paths.PathPolicyError:
+            # A project's own config must work without a home directory.
+            return project
+        if not candidate.is_file():
+            return project
+        return {
+            "policy": policy_name,
+            "source": "fallback",
+            "path": str(candidate),
+            "project": str(found),
+        }
 
-    fallback = policy.get("fallback")
     if fallback:
         root = context.config_root()
         candidate = (root / fallback["file"]).resolve(strict=False)

@@ -2253,8 +2253,47 @@ output=$(PATH="$_typos_mock:$PATH" CHECKRUN_CONFIG_DIR="$_typos_cfg_dir" "$AUTOL
 rc=$?
 set -e
 _assert_exit "typos: per-repo config exits 0" 0 "$rc"
-_assert_not_contains_path_arg "typos: per-repo config suppresses fallback" \
+# Typos reads the repo's own file by itself and adds the one it is given.
+_assert_contains_path_arg "typos: per-repo config keeps the shared one" \
   "--config " "$_typos_cfg_dir" "$output"
+
+# Without a shared file, the repo's own one is passed, as for other tools.
+mkdir -p "$_td/no-typos-cfg"
+set +e
+output=$(PATH="$_typos_mock:$PATH" CHECKRUN_CONFIG_DIR="$_td/no-typos-cfg" "$AUTOLINT" --fix "$_typos_repo/typo.txt" 2>&1)
+rc=$?
+set -e
+_assert_exit "typos: per-repo config alone exits 0" 0 "$rc"
+_assert_contains_path_arg "typos: per-repo config alone is passed" \
+  "--config " "$_typos_repo" "$output"
+
+# A table for typos in another program's file is for typos to find.
+mkdir -p "$_td/typos-cargo"
+printf '[package.metadata.typos]\n' >"$_td/typos-cargo/Cargo.toml"
+cp "$_td/typo.txt" "$_td/typos-cargo/"
+output=$(PATH="$_typos_mock:$PATH" CHECKRUN_CONFIG_DIR="$_td/no-typos-cfg" "$AUTOLINT" --fix "$_td/typos-cargo/typo.txt" 2>&1)
+_assert_not_contains "typos: a table in Cargo.toml is not passed as a file" "--config" "$output"
+
+# The real tool must keep merging the two files, which the mock cannot show.
+if command -v typos >/dev/null 2>&1; then
+  # In two pieces, so that this file itself has no misspelled word.
+  _typos_own=te_h _typos_shared=recie_ve _typos_wrong=sepe_rate
+  _typos_own=${_typos_own/_/} _typos_shared=${_typos_shared/_/} _typos_wrong=${_typos_wrong/_/}
+  mkdir -p "$_typos_repo/sub"
+  printf '[default.extend-words]\n%s = "%s"\n' "$_typos_own" "$_typos_own" >"$_typos_repo/.typos.toml"
+  printf '[default.extend-words]\n%s = "%s"\n' "$_typos_shared" "$_typos_shared" >"$_typos_cfg_dir/typos.toml"
+  printf '%s %s %s\n' "$_typos_own" "$_typos_shared" "$_typos_wrong" >"$_typos_repo/sub/words.txt"
+  set +e
+  output=$(CHECKRUN_CONFIG_DIR="$_typos_cfg_dir" "$AUTOLINT" "$_typos_repo/sub/words.txt" 2>&1)
+  rc=$?
+  set -e
+  _assert_exit "typos: a word in neither list is reported" 1 "$rc"
+  _assert_contains "typos: the unlisted word is named" "separate" "$output"
+  _assert_not_contains "typos: the repo's own word is accepted" "should be \`the\`" "$output"
+  _assert_not_contains "typos: the shared word is accepted" "should be \`receive\`" "$output"
+else
+  _skip "typos: both lists apply (typos not installed)"
+fi
 
 # ---------------------------------------------------------------------------
 # Tests: typos exit-status classification

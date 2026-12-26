@@ -90,8 +90,17 @@
         },
         "fallback": { "$ref": "#/$defs/configFallback" },
         "native": { "enum": ["none"] },
-        "selfConfigGuard": { "type": "boolean" }
-      }
+        "selfConfigGuard": { "type": "boolean" },
+        "nameBeforePlace": {
+          "type": "boolean",
+          "description": "Search each name in `project` up to the top before the next one, for a tool that does not let the nearest folder decide."
+        },
+        "addsFallback": {
+          "type": "boolean",
+          "description": "The tool reads a project's config itself, and adds the config that it is given. The fallback then also applies where a project has its own. `project` must list the files that the tool looks for, in its order."
+        }
+      },
+      "dependentRequired": { "addsFallback": ["fallback"] }
     },
     "configProbe": {
       "type": "object",
