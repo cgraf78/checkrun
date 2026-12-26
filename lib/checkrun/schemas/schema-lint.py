@@ -11,12 +11,18 @@ import shutil
 import subprocess
 import sys
 import traceback
+from collections.abc import Iterator
 from dataclasses import dataclass
+from datetime import date
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any
 
 import schema_policy
+
+# The Compose Specification names itself like this. Its files need Compose's rules
+# for YAML; the tools behind the other schemas read YAML as PyYAML does.
+COMPOSE_SCHEMA_ID = "compose_spec.json"
 
 # Added to this script's own exit status when uv started it. uv itself exits 1 or
 # 2 as well when it fails, which must not read as a finding in the file.
@@ -149,9 +155,19 @@ def _run_with_uv(uv: str, missing: list[str]) -> int:
     )
 
 
-def _parse(path: Path, fmt: str) -> Any:
+def _is_compose_schema(schema_path: Path) -> bool:
+    try:
+        schema = schema_policy.load_json(schema_path)
+    except (OSError, ValueError):
+        return False  # Reported when the file is validated.
+    return isinstance(schema, dict) and schema.get("$id") == COMPOSE_SCHEMA_ID
+
+
+def _parse(path: Path, fmt: str, *, compose: bool) -> list[Any]:
+    """Return the documents of a file. Only a Compose file may have several."""
+
     if fmt == "json":
-        return schema_policy.load_json(path)
+        return [schema_policy.load_json(path)]
     if fmt == "yaml":
         try:
             import yaml  # type: ignore[import-not-found]
@@ -159,7 +175,11 @@ def _parse(path: Path, fmt: str) -> Any:
             raise SkipValidation from exc
         try:
             with path.open("r", encoding="utf-8") as file:
-                return yaml.safe_load(file)
+                if compose:
+                    import compose_yaml
+
+                    return compose_yaml.load_documents(file)
+                return [yaml.safe_load(file)]
         except yaml.YAMLError as exc:
             raise ValueError(exc) from exc
     if fmt == "toml":
@@ -171,13 +191,58 @@ def _parse(path: Path, fmt: str) -> Any:
             except ModuleNotFoundError:
                 raise SkipValidation from exc
 
-        return tomllib.loads(path.read_text(encoding="utf-8"))
+        return [tomllib.loads(path.read_text(encoding="utf-8"))]
     raise ValueError(f"unsupported schema format: {fmt}")
 
 
 def _json_path(error: Any) -> str:
     parts = [str(part) for part in error.absolute_path]
     return ".".join(parts) if parts else "<root>"
+
+
+def _date_error(error: Any) -> Any:
+    """Return the error about an unquoted date that alone causes this one, or None."""
+
+    if isinstance(error.instance, date) and error.validator == "type":
+        return error if "string" in error.validator_value else None
+    # One of several alternatives had to match. Blame a date only where nothing
+    # else is wrong with the alternative.
+    alternatives: dict[Any, list[Any]] = {}
+    for cause in error.context or ():
+        alternatives.setdefault(cause.schema_path[0], []).append(_date_error(cause))
+    return next((found[0] for found in alternatives.values() if all(found)), None)
+
+
+def _error_message(error: Any) -> str:
+    about_date = _date_error(error)
+    if about_date is None:
+        return f"{_json_path(error)}: {error.message}"
+    return f"{_json_path(about_date)}: {about_date.instance} is a date, not text; quote it"
+
+
+def _odd_keys(data: Any, seen: set[int]) -> Iterator[Any]:
+    """Yield the mapping keys that are not text. Anchors can make data recursive."""
+
+    if not isinstance(data, (dict, list)) or id(data) in seen:
+        return
+    seen.add(id(data))
+    if isinstance(data, dict):
+        yield from (key for key in data if not isinstance(key, str))
+        data = list(data.values())
+    for item in data:
+        yield from _odd_keys(item, seen)
+
+
+def _accept_switch_words(validator_cls: Any) -> Any:
+    """Let a plain `no` pass as a boolean too, which Compose converts."""
+
+    import compose_yaml
+    import jsonschema  # type: ignore[import-not-found]
+
+    checker = validator_cls.TYPE_CHECKER.redefine(
+        "boolean", lambda _checker, value: isinstance(value, (bool, compose_yaml.SwitchWord))
+    )
+    return jsonschema.validators.extend(validator_cls, type_checker=checker)
 
 
 def _vendored_registry(schema_path: Path) -> Any:
@@ -223,6 +288,8 @@ def _validate_with_schema(
     data: Any,
     schema_path: Path,
     name: str,
+    *,
+    compose: bool = False,
 ) -> list[Diagnostic]:
     # Normal file validation and policy bootstrap validation both need the
     # same jsonschema error shaping. Keeping that in one helper prevents the
@@ -245,6 +312,8 @@ def _validate_with_schema(
         schema = schema_policy.load_json(schema_path)
         validator_cls = jsonschema.validators.validator_for(schema)
         validator_cls.check_schema(schema)
+        if compose:
+            validator_cls = _accept_switch_words(validator_cls)
         registry = _vendored_registry(schema_path)
         validator = (
             validator_cls(schema) if registry is None else validator_cls(schema, registry=registry)
@@ -254,7 +323,7 @@ def _validate_with_schema(
                 Diagnostic(
                     path=str(path),
                     code=name,
-                    message=f"{name}: {_json_path(error)}: {error.message}",
+                    message=f"{name}: {_error_message(error)}",
                 )
             )
     except jsonschema.exceptions.SchemaError as exc:
@@ -276,6 +345,18 @@ def _validate_with_schema(
                 ),
             )
         )
+    except TypeError:
+        # The validator matches keys against patterns and takes only text.
+        keys = list(_odd_keys(data, set()))
+        if not keys:
+            raise
+        diagnostics.append(
+            Diagnostic(
+                path=str(path),
+                code=name,
+                message=f"{name}: the key {keys[0]} is not text in YAML; quote it",
+            )
+        )
     except (JSONDecodeError, OSError, RuntimeError, ValueError) as exc:
         diagnostics.append(
             Diagnostic(
@@ -294,8 +375,11 @@ def _validate(policy: dict[str, Any], path: Path) -> list[Diagnostic]:
         fmt = str(association.get("format", "")).lower()
         schema_path = schema_policy.schema_path(policy, association)
         try:
-            data = _parse(path, fmt)
-            diagnostics.extend(_validate_with_schema(path, data, schema_path, name))
+            compose = fmt == "yaml" and _is_compose_schema(schema_path)
+            for data in _parse(path, fmt, compose=compose):
+                diagnostics.extend(
+                    _validate_with_schema(path, data, schema_path, name, compose=compose)
+                )
         except SkipValidation:
             continue
         except (JSONDecodeError, OSError, RuntimeError, ValueError) as exc:

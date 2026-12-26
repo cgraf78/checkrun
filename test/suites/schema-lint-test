@@ -903,6 +903,96 @@ else
     "but cannot run (missing: jsonschema" "$output"
 fi
 
+echo "=== schema-lint: Compose files ==="
+
+# Compose reads YAML by other rules than PyYAML. What passes and fails here was
+# compared with `docker compose config`.
+if [[ "${#_schema_python[@]}" -eq 0 ]]; then
+  echo "  SKIP: Compose files (no jsonschema)"
+else
+  _compose_dir=$(_tmpdir)
+  mkdir -p "$_compose_dir/schemas"
+  cat >"$_compose_dir/schemas/compose.schema.json" <<'JSON'
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "compose_spec.json",
+  "type": "object",
+  "properties": {
+    "restart": { "type": "string" },
+    "external": { "type": "boolean" },
+    "ports": { "type": "array" },
+    "mode": { "type": "number" },
+    "environment": {
+      "oneOf": [
+        {
+          "type": "object",
+          "patternProperties": { ".+": { "type": ["string", "number", "boolean", "null"] } },
+          "additionalProperties": false
+        },
+        { "type": "array", "items": { "type": "string" } }
+      ]
+    }
+  },
+  "additionalProperties": false
+}
+JSON
+  sed 's/"compose_spec.json"/"another.json"/' "$_compose_dir/schemas/compose.schema.json" \
+    >"$_compose_dir/schemas/other.schema.json"
+  cat >"$_compose_dir/associations.json" <<JSON
+{"version": 1, "schemaDataDir": "$_compose_dir/schemas", "associations": [
+  {"name": "Compose", "format": "yaml", "schema": "compose.schema.json", "matches": ["compose.yml"], "enforce": true},
+  {"name": "Other", "format": "yaml", "schema": "other.schema.json", "matches": ["other.yml"], "enforce": true}
+]}
+JSON
+  # Whether file $2 with the text $4 passes, and what is said about it otherwise.
+  _compose_case() {
+    local desc="$1" file="$2" want="$3" text="$4" out
+    printf '%b' "$text" >"$_compose_dir/$file"
+    out=$(CHECKRUN_SCHEMA_ASSOCIATIONS="$_compose_dir/associations.json" \
+      "${_schema_python[@]}" "$SCRIPT" "$_compose_dir/$file" 2>&1) || true
+    if [[ -z "$want" ]]; then
+      _assert_eq "compose: $desc" "" "$out"
+    else
+      _assert_contains "compose: $desc" "$want" "$out"
+    fi
+  }
+  _compose_case "no and on are text" compose.yml "" 'restart: no\nenvironment: {A: on, B: Yes, C: OFF}\n'
+  _compose_case "no is a boolean where one is wanted" compose.yml "" 'external: no\n'
+  _compose_case "quoted text is no boolean" compose.yml "'no' is not of type 'boolean'" 'external: "no"\n'
+  _compose_case "false is no text" compose.yml "False is not of type 'string'" 'restart: false\n'
+  _compose_case "a key named on is text" compose.yml "" 'environment:\n  on: 1\n  no: 2\n'
+  _compose_case "numbers have no base 60" compose.yml "" 'restart: 33:33\n'
+  _compose_case "octal and exponent are numbers" compose.yml "" 'mode: 0440\n---\nmode: 0o17\n---\nmode: 1e3\n'
+  _compose_case "every document is read" compose.yml "'imagee' was unexpected" 'restart: no\n---\nimagee: x\n'
+  _compose_case "an empty document at the end is refused" compose.yml "None is not of type 'object'" \
+    'restart: no\n---\n'
+  _compose_case "an empty file is no object" compose.yml "None is not of type 'object'" ''
+  _compose_case "tags for merging are known" compose.yml "" \
+    'restart: !reset null\nports: !override ["1:1"]\nmode: !override 1\n'
+  _compose_case "a quoted value behind a tag stays text" compose.yml "" \
+    'restart: !override "1000"\nenvironment: !override {A: "2024-01-02"}\n'
+  _compose_case "a tag keeps the type of a plain value" compose.yml "1000 is not of type 'string'" \
+    'restart: !override 1000\n'
+  _compose_case "a removed list item is no value" compose.yml "" 'environment: [A=1, !reset null]\n'
+  _compose_case "merge keys work" compose.yml "" 'environment: &e {A: 1}\n---\nenvironment:\n  <<: {A: no}\n  B: =\n'
+  _compose_case "a date is named" compose.yml "environment.A: 2024-01-02 is a date, not text; quote it" \
+    'environment:\n  A: 2024-01-02\n'
+  _compose_case "a quoted date passes" compose.yml "" 'environment:\n  A: "2024-01-02"\n'
+  _compose_case "a date where no text is wanted needs no quotes" compose.yml "is not of type 'array'" \
+    'ports: 2024-01-02\n'
+  _compose_case "a date does not hide another error" compose.yml "is not valid under any" \
+    'environment: {A: 2024-01-02, B: [x]}\n'
+  _compose_case "an impossible date is text" compose.yml "" 'restart: 2024-13-01\n'
+  _compose_case "a number as key is named" compose.yml "the key 1 is not text in YAML; quote it" \
+    'environment:\n  1: x\n'
+  _compose_case "an empty key is named" compose.yml "the key None is not text in YAML; quote it" \
+    'environment: &e {~: x, B: *e}\n'
+  _compose_case "a syntax error is reported" compose.yml "Compose: while parsing" 'restart: [no\n'
+  _compose_case "other files keep the rules of YAML 1.1" other.yml "False is not of type 'string'" 'restart: no\n'
+  _compose_case "a key named on is named in other files" other.yml "the key True is not text in YAML; quote it" \
+    'environment:\n  on: x\n'
+fi
+
 echo "=== schema-lint: dependencies from uv ==="
 
 # This uv notes its arguments and then does what FAKE_UV says for a run with and
