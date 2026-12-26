@@ -10,12 +10,25 @@ import os
 import shutil
 import subprocess
 import sys
+import traceback
 from dataclasses import dataclass
 from json import JSONDecodeError
 from pathlib import Path
 from typing import Any
 
 import schema_policy
+
+# Added to this script's own exit status when uv started it. uv itself exits 1 or
+# 2 as well when it fails, which must not read as a finding in the file.
+UV_STATUS_OFFSET = 100
+
+# The first download, about 1 MB. Later runs need no network. Edit hooks allow a
+# whole lint about 20 seconds.
+UV_FETCH_TIMEOUT_SECONDS = 15
+
+
+class CheckError(Exception):
+    """The check could not run, which says nothing about the files."""
 
 
 @dataclass(frozen=True)
@@ -62,7 +75,7 @@ def _missing_optional_deps() -> list[str]:
 
 def _ensure_optional_deps() -> None:
     missing = _missing_optional_deps()
-    if not missing or os.environ.get("CHECKRUN_SCHEMA_LINT_UV_BOOTSTRAP") == "1":
+    if not missing or os.environ.get("CHECKRUN_SCHEMA_LINT_UV_BOOTSTRAP") in ("1", "uv"):
         return
 
     uv = shutil.which("uv")
@@ -97,23 +110,43 @@ def _ensure_optional_deps() -> None:
         )
         return
 
+    raise SystemExit(_run_with_uv(uv, missing))
+
+
+def _run_with_uv(uv: str, missing: list[str]) -> int:
+    """Run this script again with its dependencies from uv; return its status.
+
+    --no-project: uv would otherwise treat the folder it starts in as a project,
+    create `.venv` and `uv.lock` there, and run the project's build backend.
+
+    The cache comes first. Without --offline uv asks the package index again
+    after a few minutes, and an edit hook would wait for the network each time.
+    """
+
     env = os.environ.copy()
-    env["CHECKRUN_SCHEMA_LINT_UV_BOOTSTRAP"] = "1"
-    command = [
-        uv,
-        "run",
-        "--quiet",
-        "--with",
-        "jsonschema",
-        "--with",
-        "PyYAML",
-        "--with",
-        "tomli",
-        "python",
-        str(Path(__file__).resolve()),
-        *sys.argv[1:],
-    ]
-    raise SystemExit(subprocess.call(command, env=env))
+    # "1", set by a caller, only means: do not use uv.
+    env["CHECKRUN_SCHEMA_LINT_UV_BOOTSTRAP"] = "uv"
+    for network, timeout in (["--offline"], None), ([], UV_FETCH_TIMEOUT_SECONDS):
+        command = [uv, "run", "--quiet", "--no-project", *network]
+        for package in ("jsonschema", "PyYAML", "tomli"):
+            command += ["--with", package]
+        command += ["python", str(Path(__file__).resolve()), *sys.argv[1:]]
+        try:
+            result = subprocess.run(
+                command, env=env, stderr=subprocess.PIPE, timeout=timeout, check=False
+            )
+        except subprocess.TimeoutExpired:
+            reason = f"no answer in {timeout} seconds"
+            break
+        status = result.returncode - UV_STATUS_OFFSET
+        if status in (0, 1, 2):
+            sys.stderr.buffer.write(result.stderr)
+            return status
+        reason = result.stderr.decode("utf-8", "replace").strip()
+
+    raise CheckError(
+        f"uv could not provide {', '.join(missing)}, so the check could not run: {reason}"
+    )
 
 
 def _parse(path: Path, fmt: str) -> Any:
@@ -371,7 +404,26 @@ def main(argv: list[str] | None = None) -> int:
         diagnostic = Diagnostic(path="", message=f"schema policy: {exc}")
         print(diagnostic.as_json() if args.json else diagnostic.as_text())
         return 1
+    except CheckError as exc:
+        # Not a finding in a file, so never exit 1. JSON callers still need a
+        # record, because silence would read as a file without problems.
+        print(f"schema-lint: {exc}", file=sys.stderr)
+        if args.json:
+            for file_arg in args.files:
+                print(Diagnostic(path=file_arg, message=f"schema-lint: {exc}").as_json())
+        return 2
+
+
+def _main_for_uv() -> int:
+    """Return a status that uv itself never exits with, also after a crash."""
+
+    try:
+        return main() + UV_STATUS_OFFSET
+    except Exception:
+        traceback.print_exc()
+        return 1 + UV_STATUS_OFFSET
 
 
 if __name__ == "__main__":
-    raise SystemExit(main())
+    _from_uv = os.environ.get("CHECKRUN_SCHEMA_LINT_UV_BOOTSTRAP") == "uv"
+    raise SystemExit(_main_for_uv() if _from_uv else main())

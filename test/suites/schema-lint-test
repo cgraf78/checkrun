@@ -903,6 +903,81 @@ else
     "but cannot run (missing: jsonschema" "$output"
 fi
 
+echo "=== schema-lint: dependencies from uv ==="
+
+# This uv notes its arguments and then does what FAKE_UV says for a run with and
+# without network: `run` starts the script, `fail` is uv's own failure, and
+# `hang` never answers. The script is started with a Python that has jsonschema.
+_uv_bin="$_td/uv-bin"
+mkdir -p "$_uv_bin"
+ln -s "$(command -v python3)" "$_uv_bin/python3"
+cat >"$_uv_bin/uv" <<'SH'
+#!/bin/sh
+printf '%s\n' "$*" >>"$FAKE_UV_LOG"
+case " $* " in
+  *" --offline "*) act=${FAKE_UV%,*} ;;
+  *) act=${FAKE_UV#*,} ;;
+esac
+case "$act" in
+  fail) echo "error: No solution found" >&2; exit 1 ;;
+  hang) exec sleep 60 ;;
+esac
+while [ "$1" != python ]; do shift; done
+shift
+exec $FAKE_UV_PYTHON "$@"
+SH
+chmod +x "$_uv_bin/uv"
+_run_uv_case() {
+  : >"$_td/uv.log"
+  set +e
+  output=$(env -i PATH="$_uv_bin:/usr/bin:/bin" HOME="$_home" FAKE_UV="$1" FAKE_UV_LOG="$_td/uv.log" \
+    FAKE_UV_PYTHON="${_uv_python[*]}" UV_CACHE_DIR="$_uv_cache" \
+    CHECKRUN_SCHEMA_ASSOCIATIONS="$_policy" \
+    python3 -S "$_uv_script" "${@:2}" 2>&1)
+  rc=$?
+  set -e
+}
+if [[ "${#_schema_python[@]}" -eq 0 ]] ||
+  python3 -S -c 'import jsonschema' 2>/dev/null; then
+  echo "  SKIP: dependencies from uv (no jsonschema, or importable without site-packages)"
+else
+  _uv_script=$SCRIPT
+  _uv_cache=$(uv cache dir 2>/dev/null) || _uv_cache="$_td/uv-cache"
+  _uv_python=("$(command -v "${_schema_python[0]}")" "${_schema_python[@]:1}")
+  _uv_good="$_home/.config/example/schema.d/test-settings-ok.json"
+  _uv_bad="$_home/.config/example/schema.d/test-settings-bad.json"
+  _run_uv_case run,fail "$_uv_good"
+  _assert_exit "uv: a valid file passes" 0 "$rc"
+  _assert_contains "uv: the project around the file is left alone" "--no-project" "$(cat "$_td/uv.log")"
+  _assert_not_contains "uv: a filled cache needs no network" "--no-project --with" "$(cat "$_td/uv.log")"
+  _run_uv_case run,fail "$_uv_bad"
+  _assert_exit "uv: a finding exits 1" 1 "$rc"
+  _run_uv_case fail,run "$_uv_bad"
+  _assert_exit "uv: an empty cache is filled from the network" 1 "$rc"
+  _assert_not_contains "uv: the first failure is not shown" "No solution found" "$output"
+  _run_uv_case fail,fail "$_uv_good"
+  _assert_exit "uv: its own failure is no finding" 2 "$rc"
+  _assert_contains "uv: its own failure is explained" \
+    "uv could not provide jsonschema" "$output"
+  _run_uv_case fail,fail --json "$_uv_good"
+  _assert_exit "uv: its own failure is no finding for JSON callers" 2 "$rc"
+  _assert_contains "uv: JSON callers get a record of the failure" \
+    '"message":"schema-lint: uv could not provide jsonschema' "$output"
+  _uv_script="$_td/schemas-copy/schema-lint.py"
+  mkdir -p "$_td/schemas-copy"
+  cp "$CHECKRUN_REPO_ROOT"/lib/checkrun/schemas/*.py "$_td/schemas-copy/"
+  cp "$CHECKRUN_REPO_ROOT/lib/checkrun/checkrun_paths.py" "$_td/"
+  sed 's/^UV_FETCH_TIMEOUT_SECONDS = .*/UV_FETCH_TIMEOUT_SECONDS = 1/' "$SCRIPT" >"$_uv_script"
+  _run_uv_case fail,hang "$_uv_good"
+  _assert_exit "uv: a network that never answers ends the check" 2 "$rc"
+  _assert_contains "uv: the missing answer is explained" "no answer in 1 seconds" "$output"
+  sed 's/diagnostics.extend(_validate(policy, path))/raise RuntimeError("boom")/' "$SCRIPT" >"$_uv_script"
+  _run_uv_case run,run "$_uv_good"
+  _assert_exit "uv: a crash of the check keeps its status" 1 "$rc"
+  _assert_contains "uv: a crash of the check shows itself" "RuntimeError: boom" "$output"
+  _assert_eq "uv: a crash of the check is not tried again" 1 "$(wc -l <"$_td/uv.log" | tr -d ' ')"
+fi
+
 echo "=== schema-lint: remote references resolve offline ==="
 
 # Payloads with remote `$ref`s validate from the copies `checkrun schema
