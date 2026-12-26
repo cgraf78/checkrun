@@ -1190,7 +1190,8 @@ set -e
 _assert_exit "missing shfmt: shell formatter skips gracefully" 0 "$rc"
 _assert_eq "missing shfmt: file unchanged" \
   $'if [ 1 ]; then\necho hi\nfi' "$(cat "$_td/no-shfmt.sh")"
-_assert_eq "missing shfmt: no command-not-found noise" "" "$output"
+_assert_eq "missing shfmt: named, without command-not-found noise" \
+  "checkrun: not found, so not run: shfmt (1 file)" "$output"
 
 # Multi-file invocation: every file should be formatted.
 cat >"$_td/a.py" <<'EOF'

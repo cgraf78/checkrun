@@ -100,6 +100,12 @@ and working directory. Compare from the same environment as the caller being
 diagnosed. The report does not run a tool or its version-manager shim, so it
 does not verify versions, subcommands, optional features, or tool dependencies.
 The reported paths preserve symlinks.
+.B format
+and
+.B lint
+also look for tools of mise that are not on
+.BR PATH ,
+which this report does not.
 .PP
 The JSON availability object has a
 .B status

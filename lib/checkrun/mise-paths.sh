@@ -71,6 +71,15 @@ _checkrun_mise_newer() {
 # in vain. Fails when no new answer could be kept.
 _checkrun_mise_ask() {
   local kept=$1 identity=$2 global=$3 installs=$4 temporary stamp paths="" variables="" files="" rc=1
+  local mise shim
+  # Off PATH, a shim says where mise is: it is a link to it. An empty answer
+  # because mise was not found would slow down everyone who can find it.
+  mise=$(command -v mise) || {
+    for shim in "${installs%/*}"/shims/*; do
+      [[ -L $shim && -x $shim ]] && mise=$(readlink "$shim") && break
+    done
+    [[ $mise == /* ]] || return 1
+  }
   mkdir -p "${kept%/*}" 2>/dev/null || return 1
   # As old as the question: a change while mise answers must count as newer.
   stamp=$(mktemp "$kept.XXXXXX" 2>/dev/null) || return 1
@@ -78,9 +87,9 @@ _checkrun_mise_ask() {
   if _checkrun_mise_newer "$stamp" "$global" "$installs" &&
     temporary=$(mktemp "$kept.XXXXXX" 2>/dev/null); then
     # A shim uses what is installed too, and does not ask the network first.
-    paths=$(MISE_OFFLINE=1 mise bin-paths 2>/dev/null) &&
-      variables=$(MISE_OFFLINE=1 mise env -s bash 2>/dev/null) &&
-      files=$(MISE_OFFLINE=1 mise settings get idiomatic_version_file_enable_tools 2>/dev/null) ||
+    paths=$(MISE_OFFLINE=1 "$mise" bin-paths 2>/dev/null) &&
+      variables=$(MISE_OFFLINE=1 "$mise" env -s bash 2>/dev/null) &&
+      files=$(MISE_OFFLINE=1 "$mise" settings get idiomatic_version_file_enable_tools 2>/dev/null) ||
       paths=
     # A shim also sets the variables that the settings name, versions can come
     # from files such as `.python-version`, and a template can read anything.
@@ -99,23 +108,56 @@ _checkrun_mise_ask() {
   return "$rc"
 }
 
-# Put the directories of mise's tools before its shims on PATH. CHECKRUN_SHIM_PATH
+# Put directories $1, each with a colon after it, on PATH: after the caller's own
+# directories and before the first one of the system, as in a login shell.
+_checkrun_add_tool_paths() {
+  local rest=$PATH before="" dir
+  while [[ -n $rest ]]; do
+    dir=${rest%%:*}
+    case $dir in
+      /bin | /sbin | /usr/bin | /usr/sbin | /usr/local/bin | /usr/local/sbin | \
+        /opt/homebrew/bin | /opt/homebrew/sbin) break ;;
+    esac
+    before+=$dir:
+    [[ $rest == *:* ]] || rest=""
+    rest=${rest#*:}
+  done
+  dir=$before$1$rest
+  PATH=${dir%:}
+}
+
+# Put the directories of mise's tools before its shims on PATH. A process that no
+# login shell started, such as an app server or a timer, has no shims there: all
+# of these tools would be missing, or be old ones of the system. It gets the
+# directories alone. They hold only what is installed, while a shim whose tool is
+# gone would fail, and block where a missing tool must not. CHECKRUN_SHIM_PATH
 # keeps the PATH from before, for tools that start in another directory.
 _checkrun_use_mise_paths() {
   local data=${XDG_DATA_HOME:-${HOME:-}/.local/share}/mise
   local global=${XDG_CONFIG_HOME:-${HOME:-}/.config}/mise
-  local shims=$data/shims kept line direct="" identity=""
+  local shims=$data/shims kept line="" direct="" identity="" have_shims=1
 
+  # Without PATH in the environment, only this shell would know its default.
+  export PATH
   # shellcheck disable=SC2034 # linters/build.sh reads it.
   CHECKRUN_SHIM_PATH=$PATH
   # Whoever needs HOME reports that it is missing.
-  [[ -n ${HOME:-} && $shims == /* && ":$PATH:" == *":$shims:"* ]] || return 0
+  [[ -n ${HOME:-} && $shims == /* ]] || return 0
+  if [[ ":$PATH:" != *":$shims:"* ]]; then
+    [[ -d $shims ]] || return 0
+    have_shims=0
+  fi
   ! _checkrun_mise_environment || return 0
   ! _checkrun_mise_more_settings "$global" || return 0
   ! _checkrun_mise_project "$global" || return 0
 
   kept=${XDG_CACHE_HOME:-$HOME/.cache}/checkrun/mise-paths
-  [[ ! -f $kept || ! -O $kept ]] || IFS= read -r identity <"$kept"
+  [[ ! -f $kept || ! -O $kept ]] || {
+    IFS= read -r identity
+    IFS= read -r line
+  } <"$kept"
+  # An answer without tools can come from a failure. Only shims make up for that.
+  [[ $have_shims -eq 1 || -n $line ]] || identity=""
   if [[ $identity != "$shims $global" ]] ||
     ! _checkrun_mise_newer "$kept" "$global" "$data/installs"; then
     _checkrun_mise_ask "$kept" "$shims $global" "$global" "$data/installs" || return 0
@@ -130,6 +172,12 @@ _checkrun_use_mise_paths() {
     done
   } <"$kept"
   line=":$PATH:"
+  if [[ $have_shims -eq 0 ]]; then
+    [[ -z $direct || $line == *":$direct"* ]] || _checkrun_add_tool_paths "$direct"
+    # shellcheck disable=SC2034 # linters/build.sh reads it.
+    CHECKRUN_SHIM_PATH=$PATH
+    return 0
+  fi
   # Nothing to add, or a command that already runs below another one of these.
   [[ -n $direct && $line != *":$direct$shims:"* ]] || return 0
   line=${line/":$shims:"/":$direct$shims:"}

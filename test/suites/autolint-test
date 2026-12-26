@@ -2836,7 +2836,8 @@ cat >"$_phase_ign_bin/shellcheck" <<'EOF'
 echo "SC2154 backend linter ran"
 exit 1
 EOF
-chmod +x "$_phase_ign_bin/yq" "$_phase_ign_bin/typos" "$_phase_ign_bin/shellcheck"
+printf '#!/bin/sh\n' >"$_phase_ign_bin/biome"
+chmod +x "$_phase_ign_bin/yq" "$_phase_ign_bin/typos" "$_phase_ign_bin/shellcheck" "$_phase_ign_bin/biome"
 cat >"$_phase_ign_tgt/schema-only.json" <<'EOF'
 { "enabled": "yes" }
 EOF
@@ -3300,6 +3301,60 @@ PATH="$_nolinters" "$AUTOLINT" "$_td/nolint.rs" >/dev/null 2>&1
 rc=$?
 set -e
 _assert_exit "rust: no cargo — exits 0" 0 "$rc"
+
+# A skipped file must not look like a checked one: one line names what is missing.
+_missing_note() { { PATH="$_nolinters" "$@" >/dev/null; } 2>&1; }
+_assert_eq "missing tools are named once, formatters too, with their files" \
+  "checkrun: not found, so not run: typos (3 files), shellcheck (1 file), ruff (2 files), shfmt (1 file)" \
+  "$(cp "$_td/nolint.py" "$_td/nolint2.py" &&
+    _missing_note "$AUTOLINT" "$_td/nolint.sh" "$_td/nolint.py" "$_td/nolint2.py")"
+_assert_eq "one file names them as well" \
+  "checkrun: not found, so not run: typos (1 file), ruff (1 file)" \
+  "$(_missing_note "$AUTOLINT" "$_td/nolint.py")"
+_assert_eq "a sequential run names them once" \
+  "checkrun: not found, so not run: typos (2 files), ruff (2 files)" \
+  "$(CHECKRUN_AUTOLINT_JOBS=1 _missing_note "$AUTOLINT" "$_td/nolint.py" "$_td/nolint2.py")"
+_assert_eq "--fix names them once" \
+  "checkrun: not found, so not run: typos (2 files), ruff (2 files)" \
+  "$(_missing_note "$AUTOLINT" --fix "$_td/nolint.py" "$_td/nolint2.py")"
+_assert_eq "format names only formatters" \
+  "checkrun: not found, so not run: ruff (1 file)" \
+  "$(_missing_note "$CHECKRUN_TEST_ROOT/bin/autoformat" "$_td/nolint.py")"
+_note_json=$(_mock_checkrun_infra_bin)
+ln -s "$(command -v jq)" "$_note_json/jq"
+_assert_eq "--json names nothing" "" "$(PATH="$_note_json" "$AUTOLINT" --json "$_td/nolint.py" 2>&1)"
+# Sley takes the first line of a failed run as its reason: stderr before stdout.
+_note_bin=$(_mock_checkrun_infra_bin)
+printf '#!/bin/sh\necho "finding"\nexit 1\n' >"$_note_bin/ruff"
+chmod +x "$_note_bin/ruff"
+_assert_eq "after findings, the line comes last on stdout" \
+  "finding|checkrun: not found, so not run: typos (1 file)|" \
+  "$(PATH="$_note_bin" "$AUTOLINT" "$_td/nolint.py" 2>/dev/null | tr '\n' '|')"
+_assert_eq "and stderr stays free for the reason" "" \
+  "$({ PATH="$_note_bin" "$AUTOLINT" "$_td/nolint.py" >/dev/null; } 2>&1)"
+_assert_exit "missing tools do not change the result of the others" 1 \
+  "$(
+    PATH="$_note_bin" "$AUTOLINT" "$_td/nolint.py" >/dev/null 2>&1
+    echo $?
+  )"
+_note_cfg=$(_tmpdir)
+printf '*/nolint.py\n' >"$_note_cfg/format-ignore"
+printf '*/nolint.sh\n' >"$_note_cfg/ignore"
+_assert_eq "ignored files need no tool" \
+  "checkrun: not found, so not run: typos (1 file), ruff (1 file)" \
+  "$(CHECKRUN_CONFIG_DIR="$_note_cfg" _missing_note "$AUTOLINT" "$_td/nolint.sh" "$_td/nolint.py")"
+printf '*/nolint.py\n' >"$_note_cfg/spell-ignore"
+printf '*/nolint.py\n' >"$_note_cfg/tool-ignore"
+_assert_eq "nor do phases that are ignored" "" \
+  "$(CHECKRUN_CONFIG_DIR="$_note_cfg" _missing_note "$AUTOLINT" "$_td/nolint.py")"
+_assert_eq "nor does a file that is gone" "" "$(_missing_note "$AUTOLINT" "$_td/no-such.py")"
+rm "$_note_cfg/spell-ignore" "$_note_cfg/tool-ignore"
+printf '*/\351/*\n' >"$_note_cfg/format-ignore"
+_assert_exit "a problem with this line cannot fail the run" 0 \
+  "$(
+    CHECKRUN_CONFIG_DIR="$_note_cfg" PATH="$_nolinters" "$AUTOLINT" "$_td/nolint.py" >/dev/null 2>&1
+    echo $?
+  )"
 
 # Missing yq: autolint must fail with an error message (yq is hard-required,
 # like autoformat). The status is 127, the missing-dependency class, never 1:

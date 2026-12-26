@@ -174,8 +174,80 @@ printf '["ruby"]\n' >"$FILES"
 _assert_eq "versions from other files are left to the shims" "${question}rumdl;" \
   "$(_format "$HOME/work")"
 
-_forget
-_assert_eq "without shims on PATH, mise is not asked" "direct 1;" \
-  "$(PATH=${PATH/"$data/shims:"/"$data/installs/rumdl/1:"} _format "$HOME/work")"
+# A process that no login shell started has no shims on its PATH. This one also
+# leaves out everything else that the machine running this test has added.
+bare=$root/bin:/usr/bin:/bin
+printf '%s\n' "$data/installs/rumdl/1" >"$ANSWER"
+printf '[]\n' >"$FILES"
+note="checkrun: not found, so not run: rumdl (1 file)"
+# What a run in directory $1 says is missing.
+_missing() { PATH=$bare _format "$1" 2>&1 | grep '^checkrun:'; }
+if PATH=$bare command -v rumdl >/dev/null; then
+  _skip "tools off PATH (the system has rumdl)"
+else
+  _forget
+  _assert_eq "without shims on PATH, checkrun finds mise's tools itself" "$asked" \
+    "$(PATH=$bare _format "$HOME/work")"
+  _assert_eq "and keeps the answer" "direct 1;" "$(PATH=$bare _format "$HOME/work")"
+  : >"$LOG"
+  (PATH=$bare && cd "$HOME/work" && "$CHECKRUN_REPO_ROOT/bin/autolint" "$HOME/work/a.md") >/dev/null 2>&1
+  _assert_contains "lint finds them too" "direct 1" "$(cat "$LOG")"
+
+  mkdir "$root/own"
+  # shellcheck disable=SC2016 # The tool expands LOG.
+  printf '#!/bin/sh\necho own >>"$LOG"\n' >"$root/own/rumdl"
+  chmod +x "$root/own/rumdl"
+  _assert_eq "a tool that the caller puts on PATH stays first" "own;" \
+    "$(PATH=$root/own:$bare _format "$HOME/work")"
+  _assert_eq "settings from the environment can mean other tools, so none are added" "$note" \
+    "$(MISE_DATA_DIR=$root/x _missing "$HOME/work")"
+  : >"$project/mise.toml"
+  _assert_eq "nor in a project with settings of its own" "$note" "$(_missing "$project/sub")"
+  rm "$project/mise.toml"
+
+  # An answer without tools can come from a failure. Only shims make up for it.
+  _forget
+  : >"$ANSWER.fails"
+  _assert_eq "without an answer from mise, the tool is missing" "$note" "$(_missing "$HOME/work")"
+  rm "$ANSWER.fails"
+  _assert_eq "and mise is asked again" "$asked" "$(PATH=$bare _format "$HOME/work")"
+
+  # A shim can outlive its tool. It would fail where a missing tool must not.
+  : >"$ANSWER"
+  _forget
+  _assert_eq "a shim without its tool is not started" "$note" "$(_missing "$HOME/work")"
+  printf '%s\n' "$data/installs/rumdl/1" >"$ANSWER"
+fi
+
+# mise itself can be off PATH as well. Its shims are links to it.
+away=$root/away
+mkdir "$away"
+mv "$root/bin/mise" "$away/mise"
+if PATH=$bare command -v mise >/dev/null || PATH=$bare command -v rumdl >/dev/null; then
+  _skip "mise off PATH (the system has it)"
+else
+  ln -sf "$away/mise" "$data/shims/rumdl"
+  _forget
+  _assert_eq "mise itself is found through a shim, past dead ones" "$asked" \
+    "$(PATH=$bare _format "$HOME/work")"
+  rm "$data/shims/"*
+  _forget
+  _assert_eq "without mise, the tool is missing" "$note" "$(_missing "$HOME/work")"
+  _assert_eq "and that is not kept as an answer" "" "$(ls "${kept%/*}")"
+fi
+
+# The PATH that they are added to, and what becomes of it.
+_added() {
+  # shellcheck source=../../lib/checkrun/mise-paths.sh
+  (PATH=$1 && . "$CHECKRUN_REPO_ROOT/lib/checkrun/mise-paths.sh" &&
+    _checkrun_add_tool_paths /a:/b: && printf '%s\n' "$PATH")
+}
+_assert_eq "tools go before the first directory of the system" \
+  "/me:/a:/b:/usr/local/bin:/me2:/bin" "$(_added /me:/usr/local/bin:/me2:/bin)"
+_assert_eq "also when it comes first" "/a:/b:/usr/bin:/bin" "$(_added /usr/bin:/bin)"
+_assert_eq "also when it is the only one" "/a:/b:/bin" "$(_added /bin)"
+_assert_eq "and at the end without one" "/me:/other dir:/a:/b" "$(_added "/me:/other dir")"
+_assert_eq "an empty PATH gets only the tools" "/a:/b" "$(_added "")"
+_assert_eq "an empty entry keeps its place" "/me::/a:/b:/bin" "$(_added /me::/bin)"
 
 _test_summary

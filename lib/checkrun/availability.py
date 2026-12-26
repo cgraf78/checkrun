@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import shutil
 from typing import Literal, TypedDict
 
 
@@ -23,15 +22,28 @@ class Availability(TypedDict):
 
 
 class Lookup:
-    """Memoize filesystem lookups within one invocation without running tools."""
+    """Memoize filesystem lookups within one invocation without running tools.
+
+    Every edit hook does one, so this does not import shutil for its `which`:
+    that costs more than all lookups together.
+    """
 
     def __init__(self) -> None:
         self._paths: dict[str, str | None] = {}
+        self._directories = os.environ.get("PATH", os.defpath).split(os.pathsep)
+
+    def _which(self, name: str) -> str | None:
+        """Find an executable file as the shell does."""
+        for directory in self._directories:
+            candidate = os.path.join(directory or os.curdir, name)
+            if os.access(candidate, os.X_OK) and os.path.isfile(candidate):
+                return candidate
+        return None
 
     def path(self, name: str) -> str | None:
         """Return an absolute spelling without following a version-manager shim."""
         if name not in self._paths:
-            resolved = shutil.which(name)
+            resolved = self._which(name)
             self._paths[name] = None if resolved is None else os.path.abspath(resolved)
         return self._paths[name]
 

@@ -331,6 +331,19 @@ _autolint_remove_plan_dir() {
   fi
 }
 
+_autolint_report_missing() {
+  # Name missing tools at the end of a run. $1 is its plan directory, $2 its
+  # result. Callers show the first line of a failed run as its reason, and that
+  # of stderr before that of stdout, so after findings the line goes to stdout,
+  # where they are. A clean run has it on stderr, apart from any report.
+  [ "$json" -eq 0 ] || return 0
+  if [ "$2" -eq 0 ]; then
+    _checkrun_report_missing "$1" >&2
+  else
+    _checkrun_report_missing "$1"
+  fi
+}
+
 _autolint_run_preplanned_sequential() {
   # Plan all files in one Python invocation, then dispatch sequentially per
   # file. Used by --fix (mutations must never run in parallel) and by the
@@ -366,6 +379,7 @@ _autolint_run_preplanned_sequential() {
   else
     rc=$?
   fi
+  _autolint_report_missing "$plan_dir" "$rc"
   _autolint_remove_plan_dir "$plan_dir"
   return "$rc"
 }
@@ -2097,6 +2111,9 @@ _autolint_run() {
           fi
           rc=$(_autolint_merge_rc "$rc" "$run_rc")
         fi
+
+        [ "$_autolint_signal_status" -ne 0 ] || [ "$direct_fallback" -eq 1 ] ||
+          _autolint_report_missing "$plan_dir" "$rc"
 
         if rm -rf "$plan_dir"; then
           cleanup_rc=0

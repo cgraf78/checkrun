@@ -261,6 +261,19 @@ _checkrun_tempfile() {
   return 1
 }
 
+# Name the planned tools that were not found, in one line. $1 is a plan
+# directory. Their files were not checked, which looks like a clean result
+# otherwise. It never changes the result: some hosts lack a tool on purpose.
+_checkrun_report_missing() {
+  local tool count names=""
+  [ -s "$1/missing" ] || return 0
+  while IFS=$'\t' read -r tool count; do
+    if [ "$count" -eq 1 ]; then count="1 file"; else count="$count files"; fi
+    names="$names${names:+, }$tool ($count)"
+  done <"$1/missing"
+  printf 'checkrun: not found, so not run: %s\n' "$names"
+}
+
 _checkrun_remove() {
   # Cleanup should never become user-visible lint noise. Minimal PATH tests may
   # omit `rm` on purpose, and a stale private temp file is less harmful than

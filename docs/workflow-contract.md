@@ -80,7 +80,7 @@ files. A Checkrun registry lint step belongs there only when it:
 - does not require network access, dependency installation, vulnerability
   database updates, full test suites, or broad repository scans
 - emits deterministic diagnostics or fixes without hidden repository mutations
-- treats missing optional tools as graceful no-ops
+- treats missing optional tools as graceful no-ops, and names them once per run
 - is gated by explicit project metadata when standalone files would produce
   noisy, misleading, or expensive results
 

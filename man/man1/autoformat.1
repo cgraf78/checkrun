@@ -11,6 +11,7 @@ autoformat \- format supported files through Checkrun policy
 formats each supplied file with the Checkrun-selected formatter for that
 filetype. Unsupported files, ignored files, missing files, and files whose
 formatter is not installed are skipped rather than treated as hard failures.
+Such formatters are named in one line on stderr at the end.
 .PP
 Editor integrations normally call this command through
 .BR checkrun " " format

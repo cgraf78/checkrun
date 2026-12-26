@@ -184,7 +184,23 @@ is narrower than the repository or invocation root.
 
 The formatter and linter entry points ignore missing, deleted, or explicitly
 ignored files. Missing language tools are treated as graceful no-ops so a host
-without a language toolchain does not break unrelated workflows.
+without a language toolchain does not break unrelated workflows. Their files are
+not checked, so each run ends with one line that names the missing tools:
+
+```text
+checkrun: not found, so not run: ruff (2 files), shfmt (1 file)
+```
+
+A lint run names missing formatters as well. The line is on stderr, or last on
+stdout when there are findings, and never with `--json`. It does not change the
+exit status. `php` and `editorconfig-checker` are not named, because other
+programs have the same names.
+
+Tools that [mise](https://mise.jdx.dev) installed for the user are found even
+when neither its shims nor its tools are on `PATH`, as in a process that no login
+shell started. They come before the directories of the system. This needs plain
+settings in mise's global `config.toml`: with variables, templates, settings from
+the environment or of a project, only mise's shims know the right version.
 
 `checkrun registry --json` emits the raw registry for debugging and tests.
 `checkrun capabilities --json` emits machine-readable filetype and editor
@@ -480,7 +496,8 @@ CI in host repos that track schema payloads.
   still need at execution time.
 - `mise-paths.sh` finds the tools behind mise's shims once and keeps the
   answer in `$XDG_CACHE_HOME/checkrun/mise-paths`, because starting mise for
-  every tool can take longer than the tool.
+  every tool can take longer than the tool. It also adds them to a `PATH` that
+  has no shims.
 - `autoformat.sh` owns formatter CLI behavior and adapter-id dispatch.
 - `autolint.sh` owns linter CLI behavior, diagnostic normalization, linter
   adapter-id dispatch, and read-only batching.
