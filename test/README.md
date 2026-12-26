@@ -22,6 +22,9 @@ timing- and signal-sensitive `autolint-cancellation-test`,
   diagnostics for its explicit analyzers.
 - `start-folder-test` covers that results do not depend on the folder that
   `format` and `lint` are called from.
+- `surfaces-test` runs the samples of `fixtures/surfaces.sh` with the real tools
+  from every start folder. Consumers run the same samples through their edit
+  hooks, commit gates and editors.
 - `path-policy-test` covers user config and data directory precedence across
   shell and Python.
 - `timeout-test` covers the portable timeout fallback without GNU coreutils on
