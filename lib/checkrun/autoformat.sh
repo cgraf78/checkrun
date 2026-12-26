@@ -334,6 +334,17 @@ _rust_module_parents() {
     -- "$@" 2>/dev/null
 }
 
+# Whether two files have the same text. `cmp` is one process instead of four, but
+# some systems do not have it.
+_same_text() {
+  if command -v cmp >/dev/null 2>&1; then
+    cmp -s -- "$1" "$2"
+    return
+  fi
+  # The dot keeps newlines at the end, which a command substitution would drop.
+  [ "$(cat -- "$1" && echo .)" = "$(cat -- "$2" && echo .)" ]
+}
+
 # Format Rust file $1, which declares modules, and no other; the other arguments
 # are for rustfmt. Given a path, rustfmt also rewrites the files of the modules,
 # which another agent may be editing or `format-ignore` may exclude, and it fails
@@ -342,8 +353,7 @@ _rust_module_parents() {
 _rustfmt_parent() {
   local file="$1" dir work="" err rc=0
   shift
-  if ! command -v cmp >/dev/null 2>&1 || ! work=$(mktemp -d 2>/dev/null) ||
-    ! cp -- "$file" "$work/in" 2>/dev/null; then
+  if ! work=$(mktemp -d 2>/dev/null) || ! cp -- "$file" "$work/in" 2>/dev/null; then
     [ -z "$work" ] || rm -rf "$work"
     _run_fmt rustfmt "$@" "$file"
     return
@@ -353,14 +363,14 @@ _rustfmt_parent() {
   if [ "$rc" -ne 0 ]; then
     err=$(cat "$work/err")
     printf '%s\n' "${err//<stdin>/"$file"}" >&2
-  elif [ -s "$work/out" ] && ! cmp -s "$work/in" "$work/out" && cmp -s "$work/in" "$file"; then
+  elif [ -s "$work/out" ] && ! _same_text "$work/in" "$work/out" && _same_text "$work/in" "$file"; then
     # Written in place, which keeps mode and links. A file that was saved again
     # in the meantime stays as it is, and so does one that came back empty.
     if ! cp -- "$work/out" "$file"; then
       rc=1
       # Read-only files are untouched. When the disk is full, the old text needs
       # no more room than before.
-      if ! cmp -s "$work/in" "$file" && ! cp -- "$work/in" "$file"; then
+      if ! _same_text "$work/in" "$file" && ! cp -- "$work/in" "$file"; then
         echo "autoformat: $file is damaged; its text is in $work/in" >&2
         return 1
       fi
