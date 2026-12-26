@@ -335,9 +335,7 @@ def _remote_refs(
                 and not parsed_ref.path.startswith("/")
                 and ".." not in parsed_ref.path.split("/")
             ):
-                candidate = urllib.parse.urldefrag(
-                    urllib.parse.urljoin(retrieval_url, ref)
-                ).url
+                candidate = urllib.parse.urldefrag(urllib.parse.urljoin(retrieval_url, ref)).url
                 if candidate != target:
                     fallback = candidate
             found.append((target, fallback))
@@ -439,8 +437,7 @@ def _vendor_refs(
                     payload = _read_url(fallback, timeout=timeout)
                 except RefreshError as fallback_exc:
                     raise RefreshError(
-                        f"$ref {target}: {exc} "
-                        f"(source-relative {fallback}: {fallback_exc})"
+                        f"$ref {target}: {exc} (source-relative {fallback}: {fallback_exc})"
                     ) from fallback_exc
                 fetched_from = fallback
             # Only a fetch failure falls back: a canonical document that
@@ -464,8 +461,7 @@ def _vendor_refs(
             # source repo is exactly the drift a refresh log should show, not
             # a silent substitution.
             note = (
-                f"fetched source-relative {fallback} after {target} "
-                f"failed: {canonical_error}"
+                f"fetched source-relative {fallback} after {target} failed: {canonical_error}"
                 if fetched_from != target
                 else ""
             )
