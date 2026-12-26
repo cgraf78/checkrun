@@ -123,16 +123,25 @@
       ".zshenv": "zsh",
       ".zshrc": "zsh",
       "BUCK": "bzl",
+      "BUCK.md": "markdown",
       "BUILD": "bzl",
+      "BUILD.md": "markdown",
+      "BUILD.txt": "text",
       "CMakeLists.txt": "cmake",
       "Containerfile": "dockerfile",
+      "Containerfile.dockerignore": "ignore",
+      "Containerfile.md": "markdown",
       "Dockerfile": "dockerfile",
+      "Dockerfile.dockerignore": "ignore",
+      "Dockerfile.md": "markdown",
       "GNUmakefile": "make",
       "MODULE.bazel": "bzl",
       "Makefile": "make",
       "Pipfile": "toml",
       "TARGETS": "bzl",
+      "TARGETS.md": "markdown",
       "WORKSPACE": "bzl",
+      "WORKSPACE.md": "markdown",
       "_clang-format": "yaml",
       "argv.json": "jsonc",
       "cron": "crontab",
@@ -176,8 +185,9 @@
       { "pattern": "envrc-*", "filetype": "bash", "extensionlessOnly": true }
     ],
     "shebangs": [
-      { "contains": "zsh", "filetype": "zsh" },
-      { "containsAny": ["bash", "/sh"], "filetype": "bash" }
+      { "programs": ["zsh*"], "filetype": "zsh" },
+      { "programs": ["bash*", "sh", "dash"], "filetype": "bash" },
+      { "programs": ["python*"], "filetype": "python" }
     ]
   },
   "editorLanguageIds": {

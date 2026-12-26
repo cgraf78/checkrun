@@ -1462,6 +1462,17 @@ rc=$?
 set -e
 _assert_exit "shebang zsh: zsh -n runs" 1 "$rc"
 
+cat >"$_td/pyscript" <<'EOF'
+#!/usr/bin/env -S python3 -I
+import os
+EOF
+set +e
+output=$("$AUTOLINT" "$_td/pyscript" 2>&1)
+rc=$?
+set -e
+_assert_exit "shebang python: ruff runs" 1 "$rc"
+_assert_contains "shebang python: output shown" "F401" "$output"
+
 # ---------------------------------------------------------------------------
 # Tests: known dotfile names
 # ---------------------------------------------------------------------------

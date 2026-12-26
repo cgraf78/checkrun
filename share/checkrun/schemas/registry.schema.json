@@ -176,11 +176,11 @@
     "shebang": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["filetype"],
+      "required": ["programs", "filetype"],
       "properties": {
-        "contains": { "type": "string" },
-        "containsAny": {
+        "programs": {
           "type": "array",
+          "minItems": 1,
           "items": { "type": "string" }
         },
         "filetype": { "type": "string" }

@@ -34,7 +34,7 @@ _autoformat_usage() {
     "  Nix:       .nix" \
     "  PHP:       .php" \
     "  Protobuf:  .proto" \
-    "  Python:    .py" \
+    "  Python:    .py, extensionless files with a Python shebang" \
     "  Ruby:      .rb" \
     "  Rust:      .rs" \
     "  Shell:     .sh, .bash, .zsh, .fish, extensionless files with a shell shebang, .bashrc, .zshrc, .profile, .envrc" \

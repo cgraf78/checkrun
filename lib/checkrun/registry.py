@@ -446,12 +446,6 @@ def _validate_invariants(registry: dict[str, Any]) -> None:
         names = ", ".join(sorted(unused_adapters))
         raise RegistryError(f"unused shell-function adapters are not allowed: {names}")
 
-    for item in registry["filetypes"]["shebangs"]:
-        has_contains = "contains" in item
-        has_any = "containsAny" in item
-        if has_contains == has_any:
-            raise RegistryError("shebang rule must contain exactly one matcher")
-
 
 def _declared_filetypes(registry: dict[str, Any]) -> set[str]:
     """Return filetypes that Checkrun can infer directly from a file."""
@@ -656,16 +650,35 @@ def _infer_filetype(
         return None
     if not first.startswith("#!"):
         return None
-    # Shebang rules in registry.json are evaluated in document order and the
-    # first match wins. Order matters because narrower interpreters (e.g. zsh)
-    # must appear before broader matchers like containsAny=["bash","/sh"], which
-    # would otherwise capture `#!/usr/bin/env zsh` via the trailing "sh".
-    for item in filetypes["shebangs"]:
-        if "contains" in item and item["contains"] in first:
-            return str(item["filetype"])
-        if "containsAny" in item and any(needle in first for needle in item["containsAny"]):
-            return str(item["filetype"])
+    # The first known program decides, so one behind `env`, `sudo` or another
+    # wrapper counts as well.
+    for program in _shebang_programs(first):
+        for item in filetypes["shebangs"]:
+            if any(fnmatch.fnmatchcase(program, pattern) for pattern in item["programs"]):
+                return str(item["filetype"])
     return None
+
+
+def _shebang_programs(line: str) -> list[str]:
+    """Return the names in the first line `line` that may be its program.
+
+    Only whole names count: `/sh` is also in `/usr/share/app/bin/python3`. Options,
+    variables, and the values of those options of `env` that take a name are none.
+    """
+
+    programs = []
+    words = iter(line.removeprefix("#!").split())
+    for word in words:
+        # `env -S` may touch what follows, also as `-vS`.
+        split = re.match(r"-[A-Za-z]*S|--split-string=", word)
+        if split:
+            word = word[split.end() :]
+        word = word.strip("\"'")
+        if word in ("-u", "--unset", "-C", "--chdir", "-a", "--argv0"):
+            next(words, None)
+        elif word and not word.startswith("-") and "=" not in word:
+            programs.append(word.rsplit("/", 1)[-1])
+    return programs
 
 
 def _path_pattern_candidates(path: Path) -> set[str]:

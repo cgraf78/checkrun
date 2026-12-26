@@ -77,7 +77,7 @@ _autolint_usage() {
     "  Nix:       .nix" \
     "  PHP:       .php" \
     "  Protobuf:  .proto" \
-    "  Python:    .py" \
+    "  Python:    .py, extensionless files with a Python shebang" \
     "  Ruby:      .rb" \
     "  Shell:     .sh, .bash, .zsh, .fish, extensionless files with a shell shebang, .bashrc, .zshrc, .envrc" \
     "  Spelling:  all files via typos when available" \
