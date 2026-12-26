@@ -1403,6 +1403,124 @@ _assert_contains "hostile filename: tab/newline shell path formats" \
   "  echo hi" "$(cat "$_weird_shell")"
 
 # ---------------------------------------------------------------------------
+# Tests: Lua files that end in two last statements
+# ---------------------------------------------------------------------------
+
+echo "=== Lua last statements ==="
+
+if command -v stylua &>/dev/null; then
+  _last=$(_tmpdir)
+  # Name, then text. StyLua deletes the last statement of each.
+  _last_cases=(
+    comment 'local  x = 1\nreturn x\n-- why\nreturn 7\n'
+    indented '  local  x = 1\n  return x\n  return 7\n'
+    one-line 'return 1; return 1'
+    function 'return function() return 1 end\nreturn { function() return 2 end }\n'
+    break 'local  x = 1\nreturn x\nbreak\n'
+    no-break 'local  x = 1\nbreak\nreturn x\n'
+    continue 'local  x = 1\nreturn x\ncontinue\n\n\n'
+    crlf 'local  x = 1\r\nreturn x\r\nreturn 7\r\n'
+    bytes 'local  x = "\303\244 %%s \\\\n"\nreturn x\nreturn 7\n'
+  )
+  for ((_i = 0; _i < ${#_last_cases[@]}; _i += 2)); do
+    _name=${_last_cases[_i]}
+    # The cases are formats.
+    # shellcheck disable=SC2059
+    printf "${_last_cases[_i + 1]}" >"$_last/$_name.lua"
+    cp "$_last/$_name.lua" "$_last/$_name.want"
+    set +e
+    output=$("$AUTOFORMAT" "$_last/$_name.lua" 2>&1)
+    rc=$?
+    set -e
+    _assert_exit "lua last statements: $_name is advisory" 0 "$rc"
+    _assert_eq "lua last statements: $_name stays as it is" \
+      "$(od -c "$_last/$_name.want")" "$(od -c "$_last/$_name.lua")"
+    _assert_eq "lua last statements: $_name is named in one line" \
+      "autoformat: $(_canonical_test_path "$_last/$_name.lua"): not formatted: StyLua would delete the statement after the last \`return\` or \`break\`" \
+      "$output"
+  done
+
+  # The words alone are no reason to leave a file unformatted.
+  cat >"$_last/words.lua" <<'EOF'
+-- return, break, continue
+local  returned = 'return 1 return 2 break'
+for _ = 1, 2 do if returned then break end end
+local function f() if returned then return 1 end return 2 end
+return { f = f, g = function() return 'continue' end } -- return
+EOF
+  output=$("$AUTOFORMAT" "$_last/words.lua" 2>&1)
+  _assert_eq "lua last statements: other uses of the words are silent" "" "$output"
+  _assert_contains "lua last statements: other uses of the words are formatted" \
+    'local returned = "return 1 return 2 break"' "$(cat "$_last/words.lua")"
+
+  # The shell cannot hold a NUL byte, so putting this file back would cut it off.
+  printf 'local  x = "a\0b"\nreturn x\n' >"$_last/nul.lua"
+  "$AUTOFORMAT" "$_last/nul.lua"
+  _assert_eq "lua last statements: a file with a NUL byte is formatted whole" \
+    "$(printf 'local x = "a\0b"\nreturn x\n' | od -c)" "$(od -c "$_last/nul.lua")"
+
+  # Several files: one is put back with its mode and link, the others are formatted.
+  _last_real=$(_tmpdir)
+  printf 'local  x = 1\nreturn x\nreturn 7\n' >"$_last_real/two.lua"
+  chmod 750 "$_last_real/two.lua"
+  ln "$_last_real/two.lua" "$_last_real/two.link"
+  printf 'local  x = 1\nreturn x\n' >"$_last_real/before.lua"
+  cp "$_last_real/before.lua" "$_last_real/z after.lua"
+  : >"$_last_real/empty.lua"
+  output=$("$AUTOFORMAT" "$_last_real/before.lua" "$_last_real/empty.lua" \
+    "$_last_real/two.lua" "$_last_real/z after.lua" 2>&1)
+  _assert_eq "lua last statements: a batch names the file once" "1" \
+    "$(grep -c 'two.lua: not formatted' <<<"$output")"
+  _assert_eq "lua last statements: a batch keeps the text" \
+    $'local  x = 1\nreturn x\nreturn 7' "$(cat "$_last_real/two.link")"
+  # A fixed name, and `stat` has other options on every system.
+  # shellcheck disable=SC2012
+  _assert_eq "lua last statements: a batch keeps the mode" "-rwxr-x---" \
+    "$(ls -l "$_last_real/two.lua" | cut -c1-10)"
+  _assert_eq "lua last statements: a batch formats the files around it" \
+    $'local x = 1\nreturn x\nlocal x = 1\nreturn x' \
+    "$(cat "$_last_real/before.lua" "$_last_real/z after.lua")"
+
+  # Every kind of settings, because the check must format exactly as StyLua did.
+  for _name in stylua.toml .stylua.toml .editorconfig nested; do
+    _last_set=$(_tmpdir)
+    mkdir "$_last_set/.git" "$_last_set/sub"
+    case "$_name" in
+      .editorconfig) printf 'root = true\n[two.lua]\nindent_style = space\nindent_size = 7\n' >"$_last_set/$_name" ;;
+      nested) printf 'indent_type = "Spaces"\nindent_width = 7\n' >"$_last_set/sub/stylua.toml" ;;
+      *) printf 'indent_type = "Spaces"\nindent_width = 7\n' >"$_last_set/$_name" ;;
+    esac
+    printf 'if  x then\ny()\nend\nreturn x\n' >"$_last_set/sub/one.lua"
+    { cat "$_last_set/sub/one.lua" && echo 'return 7'; } >"$_last_set/sub/two.lua"
+    cp "$_last_set/sub/two.lua" "$_last_set/want"
+    "$AUTOFORMAT" "$_last_set/sub/two.lua" "$_last_set/sub/one.lua" 2>/dev/null
+    _assert_eq "lua last statements: a file with settings in $_name stays as it is" \
+      "$(cat "$_last_set/want")" "$(cat "$_last_set/sub/two.lua")"
+  done
+
+  # Someone saves the file while StyLua runs. The new text must stay, whatever the
+  # old one was.
+  _last_bin=$(_mock_bin)
+  cat >"$_last_bin/stylua" <<EOF
+#!/usr/bin/env bash
+[ "\${*: -1}" = - ] || printf 'local y = 2\n' >"\${*: -1}"
+exec "$(command -v stylua)" "\$@"
+EOF
+  chmod +x "$_last_bin/stylua"
+  for _text in 'local  x = 1\nreturn x\n' 'local  x = 1\nreturn x\nreturn 7\n' \
+    'local function f() return 1 return 2 end\nreturn f\n'; do
+    # The texts are formats.
+    # shellcheck disable=SC2059
+    printf "$_text" >"$_last/saved.lua"
+    output=$(PATH="$_last_bin:$PATH" "$AUTOFORMAT" "$_last/saved.lua" 2>&1)
+    _assert_eq "lua last statements: a file saved in the meantime keeps its new text ($_text)" \
+      "local y = 2" "$(cat "$_last/saved.lua")$output"
+  done
+else
+  _skip "lua last statements (stylua not installed)"
+fi
+
+# ---------------------------------------------------------------------------
 # Tests: multi-file formatter batching
 # ---------------------------------------------------------------------------
 

@@ -296,6 +296,66 @@ _format_clang_batch() {
   done
 }
 
+# Store the text of file $2 in variable $1, without a process: normal files take
+# half a millisecond. A variable cannot hold a NUL byte, so the text of a file with
+# one is empty.
+_read_text() {
+  local LC_ALL=C content=""
+  IFS= read -r -d '' content 2>/dev/null <"$2" && content=""
+  printf -v "$1" '%s' "$content"
+}
+
+# Count the words that begin a last statement. Replacing them in a variable takes
+# many times longer than StyLua when the text is large.
+_count_last_words() {
+  LC_ALL=C grep -oE 'return|break|continue' | wc -l
+}
+
+# Run COMMAND... -- FILE... without the `--`, where COMMAND is StyLua, and put a
+# file back that lost code. When a file ends in two last statements, such as
+# `return x` and `return 7` while someone tries something out, StyLua deletes the
+# second one and reports success, also with `--verify`:
+# https://github.com/Kampfkarren/full-moon/issues/298
+# No formatter removes such a word, not even from a comment, so fewer of them are
+# the sign. This fails when it put a file back. It does not see the loss in a file
+# with a NUL byte.
+_keep_last_statements() {
+  local command=() texts=() file text lost i=0 rc
+  while [ "$1" != -- ]; do
+    command+=("$1")
+    shift
+  done
+  shift
+  for file in "$@"; do
+    _read_text text "$file"
+    texts+=("$text")
+  done
+  "${command[@]}" "$@"
+  rc=$?
+  for file in "$@"; do
+    _read_text text "$file"
+    if [ "$text" != "${texts[i]}" ] &&
+      [ "$(_count_last_words <"$file")" -lt "$(printf '%s' "${texts[i]}" | _count_last_words)" ]; then
+      # Someone else may have saved the file in the meantime. It is StyLua's work
+      # only if it is what StyLua makes of the old text. The dot keeps newlines at
+      # the end.
+      lost=$(printf '%s' "${texts[i]}" | "${command[@]}" --stdin-filepath "$file" - 2>/dev/null && echo .)
+      _read_text text "$file"
+      if [ "$text." = "$lost" ]; then
+        rc=1
+        # Written in place, which keeps mode and links.
+        if printf '%s' "${texts[i]}" >"$file"; then
+          echo "autoformat: $file: not formatted: StyLua would delete the statement after the last \`return\` or \`break\`" >&2
+        else
+          echo "autoformat: $file: StyLua deleted the statement after the last \`return\` or \`break\`, and the old text cannot be written back" >&2
+        fi
+      fi
+    fi
+    i=$((i + 1))
+  done
+  return "$rc"
+}
+
 _format_stylua() {
   local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" args=()
   command -v stylua &>/dev/null || return 0
@@ -305,7 +365,8 @@ _format_stylua() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args=(--config-path "$config_path")
   fi
-  _run_fmt _checkrun_in_root "$file" stylua ${args[@]+"${args[@]}"} "$file"
+  _run_fmt _keep_last_statements _checkrun_in_root "$file" \
+    stylua ${args[@]+"${args[@]}"} -- "$file"
 }
 
 _format_stylua_batch() {
@@ -317,7 +378,8 @@ _format_stylua_batch() {
   if [ "$config_source" = "fallback" ] && [ -n "$config_path" ]; then
     args=(--config-path "$config_path")
   fi
-  if _try_fmt_batch _checkrun_in_root "$1" stylua ${args[@]+"${args[@]}"} "$@"; then
+  if _try_fmt_batch _keep_last_statements _checkrun_in_root "$1" \
+    stylua ${args[@]+"${args[@]}"} -- "$@"; then
     return 0
   fi
 
