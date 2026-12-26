@@ -24,7 +24,7 @@ jobs:
     # SHA bump rather than as silent drift on a mutable branch.
     # The ref is generated from .github/cgraf78-actions.lock by the provider's
     # consumer-ci/sync.sh; do not update this literal independently.
-    uses: cgraf78/actions/.github/workflows/shell-ci.yml@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@e63932a92b055bb3cd179deed2acc9ea597c2cc2
     with:
       # The pull request already ran macOS on the files that a merge pushes.
       macos-on-main: when-changed
@@ -33,6 +33,7 @@ jobs:
       profiles: base,python
       setup: checkrun
       shellcheck-inventory-path: test/shellcheck-files.txt
+      checkrun: true
       # Exercise relative fixture entry points with a caller's CDPATH set.
       test-command: CDPATH=. test/checkrun-test
       termux-command: |-
@@ -58,14 +59,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Checkrun prerequisites
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@e63932a92b055bb3cd179deed2acc9ea597c2cc2
         with:
           matrix-name: ${{ matrix.name }}
           setup: checkrun
       # The named Checkrun setup supplies yq and Python. Only the generic
       # setup installs profiles such as the shared tmux build.
       - name: Install the pinned tmux build
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@e63932a92b055bb3cd179deed2acc9ea597c2cc2
         with:
           matrix-name: ${{ matrix.name }}
           setup: none
@@ -108,4 +109,4 @@ jobs:
       # files, so `.github/cgraf78-actions.lock` cannot be interpolated. This gate
       # verifies every unavoidable cgraf78/actions literal still matches that
       # single reviewed dependency decision.
-      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@a7a8250a3d67e5e74cab10e2eb738d3e0cad0fe6
+      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@e63932a92b055bb3cd179deed2acc9ea597c2cc2
