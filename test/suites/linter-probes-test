@@ -24,6 +24,8 @@ CHECKRUN_TEST_ROOT="$(cd -- "$CHECKRUN_TEST_DIR/.." && pwd -P)"
 json=0
 fix=0
 
+# shellcheck source=../../lib/checkrun/common.sh
+. "$CHECKRUN_TEST_ROOT/lib/checkrun/common.sh"
 # shellcheck source=../../lib/checkrun/linters/core.sh
 . "$CHECKRUN_TEST_ROOT/lib/checkrun/linters/core.sh"
 # shellcheck source=../../lib/checkrun/linters/shell.sh
