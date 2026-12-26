@@ -577,6 +577,51 @@ finally:
     else:
         os.environ["CHECKRUN_CONFIG_DIR"] = old_config_dir
 
+# The program in the first line decides for a name without an extension: its own
+# name, not a part of its path.
+for name, line, expected in (
+    ("program", "#!/usr/bin/env python3", "python"),
+    ("program", "#!/usr/local/bin/python3 -IB", "python"),
+    ("program", "#!/usr/bin/python3.12", "python"),
+    ("program", "#! /usr/bin/env -S python3 -I", "python"),
+    ("program", "#!/usr/bin/env -S -i A=b/bash python3", "python"),
+    ("program", "#!/usr/bin/env -u bash python3", "python"),
+    ("program", "#!/usr/bin/env -Spython3 -I", "python"),
+    ("program", "#!/home/me/.local/share/app/bin/python3", "python"),
+    ("program", "#!/opt/python/bin/bash", "bash"),
+    ("program", "#!/bin/sh -e", "bash"),
+    ("program", "#!/bin/dash", "bash"),
+    ("program", "#!/usr/bin/env sh", "bash"),
+    ("program", "#!/usr/bin/env zsh", "zsh"),
+    ("program", "#!/usr/bin/with-contenv bash", "bash"),
+    ("program", "#!/usr/bin/sudo /bin/bash", "bash"),
+    ("program", "#!/usr/bin/env -S mise exec -- bash", "bash"),
+    ("program", "#!/usr/bin/env -S -P /usr/local/bin:/usr/bin bash", "bash"),
+    ("program", "#!/usr/bin/env -vSbash -e", "bash"),
+    ("program", "#!/usr/bin/env --split-string=bash -e", "bash"),
+    ("program", "#!/usr/bin/env -S 'bash' -e", "bash"),
+    ("program", "#!/usr/share/nodejs/bin/node", None),
+    ("program", "#!/usr/bin/env node", None),
+    ("program", "#!/usr/bin/env", None),
+    ("program", "#!", None),
+    ("program", "import os  # python", None),
+    ("program", "\0#!/usr/bin/python3", None),
+    ("program.unknown", "#!/usr/bin/env python3", None),
+    ("Makefile", "#!/usr/bin/env python3", "make"),
+    # A name such as `BUILD.*` stands for its tool, but not when it is prose.
+    ("BUILD.md", "# Build", "markdown"),
+    ("BUILD.txt", "Build", "text"),
+    ("BUILD.tpl", "x()", "bzl"),
+    ("Dockerfile.md", "# Image", "markdown"),
+    ("Dockerfile.go", "FROM x", "dockerfile"),
+    ("Dockerfile.dockerignore", "*.log", "ignore"),
+):
+    program = tmp / "first-line" / name
+    program.parent.mkdir(exist_ok=True)
+    program.write_text(f"{line}\n", encoding="utf-8")
+    planned = registry_mod.plan(registry, [str(program)], "lint")["files"][0]
+    assert planned.get("filetype") == expected, (name, line, planned.get("filetype"))
+
 # The nearest folder decides, and only within it the order of the names.
 nested = tmp / "nested" / "module"
 nested.mkdir(parents=True)

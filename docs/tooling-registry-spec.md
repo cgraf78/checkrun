@@ -215,8 +215,9 @@ support.
       { "pattern": "agent-hook-*", "filetype": "sh", "extensionlessOnly": true }
     ],
     "shebangs": [
-      { "contains": "zsh", "filetype": "zsh" },
-      { "containsAny": ["bash", "/sh"], "filetype": "bash" }
+      { "programs": ["zsh*"], "filetype": "zsh" },
+      { "programs": ["bash*", "sh", "dash"], "filetype": "bash" },
+      { "programs": ["python*"], "filetype": "python" }
     ]
   }
 }
@@ -230,7 +231,8 @@ Matching order should be deterministic:
 1. exact filename
 2. glob pattern
 3. extension
-4. shebang for extensionless text files
+4. shebang for extensionless text files: the first word in it that names a
+   program from the globs in `programs`, so also one behind `env` or `sudo`
 5. unknown
 
 Glob patterns precede extensions so narrow associations such as

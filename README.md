@@ -600,7 +600,7 @@ backend policy.
 Basename-only files such as `Dockerfile`, `BUCK`, `BUILD`, `TARGETS`,
 `WORKSPACE`, `MODULE.bazel`, and `Containerfile` are dispatched before
 extension-based handling. Extensionless shell scripts are detected by shebang
-or dotfile name.
+or dotfile name, and extensionless programs that start with `python` by shebang.
 
 The shared shell library provides config walking helpers, shell classification,
 batched TOML key reads, nested-key config walks, and ignore-file matching for

@@ -872,9 +872,8 @@ cat >"$_td/pyscript" <<'EOF'
 #!/usr/bin/env python3
 x=1
 EOF
-cp "$_td/pyscript" "$_td/pyscript.orig"
 "$AUTOFORMAT" "$_td/pyscript"
-_assert_eq "shebang python: not formatted as shell" "$(cat "$_td/pyscript.orig")" "$(cat "$_td/pyscript")"
+_assert_eq "shebang python: formatted as Python" $'#!/usr/bin/env python3\nx = 1' "$(cat "$_td/pyscript")"
 
 # ---------------------------------------------------------------------------
 # Tests: skip known non-shell extensionless files
