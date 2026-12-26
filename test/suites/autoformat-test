@@ -168,6 +168,34 @@ EOF
 "$AUTOFORMAT" "$_td/test.c"
 _assert_contains "c: clang-format formats" "  int x" "$(cat "$_td/test.c")"
 
+# clang-format replaces a changed file by a new one. Its mode stays, for one file
+# and for several.
+_clang_modes=$(_tmpdir)
+for _mode in 600 640 755; do
+  printf 'int main() {int x=1;return x;}\n' >"$_clang_modes/$_mode.c"
+  cp "$_clang_modes/$_mode.c" "$_clang_modes/one-$_mode.c"
+  chmod "$_mode" "$_clang_modes/$_mode.c" "$_clang_modes/one-$_mode.c"
+  "$AUTOFORMAT" "$_clang_modes/one-$_mode.c"
+done
+"$AUTOFORMAT" "$_clang_modes/600.c" "$_clang_modes/640.c" "$_clang_modes/755.c"
+# Fixed names, and no `find` option prints a mode on every system.
+# shellcheck disable=SC2012
+_assert_eq "c: clang-format keeps the modes" \
+  "-rw------- -rw-r----- -rwxr-xr-x -rw------- -rw-r----- -rwxr-xr-x" \
+  "$(cd "$_clang_modes" && ls -l 600.c 640.c 755.c one-600.c one-640.c one-755.c |
+    cut -c1-10 | tr '\n' ' ' | sed 's/ $//')"
+_assert_contains "c: the files with kept modes were formatted" "  int x" \
+  "$(cat "$_clang_modes/755.c")"
+_clang_chmod_bin=$(_mock_bin)
+cat >"$_clang_chmod_bin/chmod" <<'EOF'
+#!/bin/sh
+echo chmod >>"$CHECKRUN_TEST_CALLS"
+EOF
+chmod +x "$_clang_chmod_bin/chmod"
+CHECKRUN_TEST_CALLS="$_clang_modes/calls" PATH="$_clang_chmod_bin:$PATH" \
+  "$AUTOFORMAT" "$_clang_modes/600.c" "$_clang_modes/755.c"
+_assert_file_missing "c: the modes of unchanged files are not set again" "$_clang_modes/calls"
+
 cat >"$_td/test.h" <<'EOF'
 void foo() {
 int x = 0;
@@ -592,6 +620,117 @@ fn main(){ }
 EOF
 "$AUTOFORMAT" "$_td_rs/t.rs"
 _assert_eq "rust: fallback rustfmt.toml applied" 'fn main() {}' "$(cat "$_td_rs/t.rs")"
+
+# Only the named file is formatted. rustfmt itself follows `mod x;` and rewrites
+# the files of the modules too, which may be ignored, in work, or not there yet.
+_rust_modules=$(_tmpdir)
+mkdir -p "$_rust_modules/gen"
+printf 'mod other;\nmod gen;\nfn main( ){}\n' >"$_rust_modules/main.rs"
+printf 'fn other( ){}\n' >"$_rust_modules/other.rs"
+printf 'fn table( ){}\n' >"$_rust_modules/gen/mod.rs"
+"$AUTOFORMAT" "$_rust_modules/main.rs"
+_assert_eq "rust: the named file is formatted" "$(printf 'mod gen;\nmod other;\nfn main() {}')" \
+  "$(cat "$_rust_modules/main.rs")"
+_assert_eq "rust: the files of its modules are left alone" \
+  'fn other( ){} fn table( ){}' \
+  "$(cat "$_rust_modules/other.rs") $(cat "$_rust_modules/gen/mod.rs")"
+printf 'mod half;\nmod missing;\nfn main( ){}\n' >"$_rust_modules/main.rs"
+printf 'fn half( {\n' >"$_rust_modules/half.rs"
+output=$("$AUTOFORMAT" "$_rust_modules/main.rs" 2>&1)
+_assert_contains "rust: a half-written or missing module is no obstacle" 'fn main() {}' \
+  "$(cat "$_rust_modules/main.rs")"
+_assert_eq "rust: a half-written or missing module is not mentioned" "" "$output"
+
+# A file that is saved again while rustfmt runs keeps the newer text.
+_rust_saved_bin=$(_mock_bin)
+cat >"$_rust_saved_bin/rustfmt" <<'EOF'
+#!/usr/bin/env bash
+cat >/dev/null
+printf 'newer\n' >"$CHECKRUN_TEST_SAVED"
+printf 'formatted\n'
+EOF
+chmod +x "$_rust_saved_bin/rustfmt"
+printf 'mod other;\n' >"$_rust_modules/saved.rs"
+CHECKRUN_TEST_SAVED="$_rust_modules/saved.rs" PATH="$_rust_saved_bin:$PATH" \
+  "$AUTOFORMAT" "$_rust_modules/saved.rs"
+_assert_eq "rust: a file saved during the run keeps the newer text" newer \
+  "$(cat "$_rust_modules/saved.rs")"
+
+# Every way to declare a module counts, and an inline module does not: ordinary
+# files share one process, which gets their paths.
+_rust_parents=$(_tmpdir)
+printf 'fn a() {}\nmod tests {\n  use super::*;\n}\n// a modern mode\n' >"$_rust_parents/plain-1.rs"
+printf 'pub(crate) mod r {}\nfn b() {}\n' >"$_rust_parents/plain-2.rs"
+printf 'pub(crate) mod x;\n' >"$_rust_parents/parent-1.rs"
+printf '#[cfg(test)] mod r#type ;\n' >"$_rust_parents/parent-2.rs"
+printf 'mod\n  y;\n' >"$_rust_parents/parent-3.rs"
+printf 'mod z // why\n;\n' >"$_rust_parents/parent-4.rs"
+printf 'mod a { mod b; }\n' >"$_rust_parents/parent-5.rs"
+_rust_parents_bin=$(_mock_bin)
+cat >"$_rust_parents_bin/rustfmt" <<'EOF'
+#!/usr/bin/env bash
+paths=""
+for argument in "$@"; do
+  case $argument in *.rs) paths+=" ${argument##*/}" ;; esac
+done
+printf 'rustfmt%s\n' "${paths:- on standard input}" >>"$CHECKRUN_TEST_CALLS"
+EOF
+chmod +x "$_rust_parents_bin/rustfmt"
+CHECKRUN_TEST_CALLS="$_rust_parents/calls" PATH="$_rust_parents_bin:$PATH" \
+  "$AUTOFORMAT" "$_rust_parents"/*.rs
+_assert_eq "rust: only files that declare modules go one by one" \
+  "5 rustfmt on standard input,1 rustfmt plain-1.rs plain-2.rs," \
+  "$(sort "$_rust_parents/calls" | uniq -c | sed 's/^ *//' | tr '\n' ',')"
+
+# A failed write puts the old text back, and a file with a syntax error is named.
+printf 'mod other;\nfn main( ){}\n' >"$_rust_modules/full.rs"
+_rust_full_bin=$(_mock_bin)
+cat >"$_rust_full_bin/cp" <<'EOF'
+#!/usr/bin/env bash
+case "$2" in
+  */out) : >"$3"; echo "no space left" >&2; exit 1 ;;
+esac
+PATH=${PATH#*:} exec cp "$@"
+EOF
+chmod +x "$_rust_full_bin/cp"
+output=$(PATH="$_rust_full_bin:$PATH" "$AUTOFORMAT" "$_rust_modules/full.rs" 2>&1)
+_assert_eq "rust: a failed write keeps the old text" "$(printf 'mod other;\nfn main( ){}')" \
+  "$(cat "$_rust_modules/full.rs")"
+_assert_contains "rust: a failed write is reported" "no space left" "$output"
+# A file that cannot be written, such as a read-only one, is not damaged.
+cat >"$_rust_full_bin/cp" <<'EOF'
+#!/usr/bin/env bash
+case "$2" in
+  */out | */in) echo "permission denied" >&2; exit 1 ;;
+esac
+PATH=${PATH#*:} exec cp "$@"
+EOF
+_rust_full_tmp=$(_tmpdir)
+output=$(PATH="$_rust_full_bin:$PATH" TMPDIR="$_rust_full_tmp" "$AUTOFORMAT" "$_rust_modules/full.rs" 2>&1)
+_assert_eq "rust: a file that cannot be written has one message" "permission denied" "$output"
+_assert_eq "rust: a file that cannot be written leaves no folder" "" "$(ls -A "$_rust_full_tmp")"
+
+# rustfmt starts in the folder of the file. A relative PATH still names ours.
+mkdir -p "$_rust_modules/tools"
+printf '#!/bin/sh\ncat >/dev/null\necho "// relative"\n' >"$_rust_modules/tools/rustfmt"
+chmod +x "$_rust_modules/tools/rustfmt"
+printf 'mod other;\n' >"$_rust_modules/gen/relative.rs"
+(cd "$_rust_modules" && PATH="tools:$PATH" "$AUTOFORMAT" gen/relative.rs)
+_assert_eq "rust: rustfmt from a relative PATH entry is found" "// relative" \
+  "$(cat "$_rust_modules/gen/relative.rs")"
+
+printf 'mod other;\nfn main( {}\n' >"$_rust_modules/syntax.rs"
+output=$("$AUTOFORMAT" "$_rust_modules/syntax.rs" 2>&1)
+_assert_contains "rust: a syntax error has its file and place" "/syntax.rs:2:" "$output"
+
+if command -v biome &>/dev/null; then
+  _biome_lock=$(_tmpdir)
+  printf '{"name":"x",   "lockfileVersion":3}\n' >"$_biome_lock/package-lock.json"
+  _assert_eq "biome: a lock file that it skips is no error" "" \
+    "$("$AUTOFORMAT" "$_biome_lock/package-lock.json" 2>&1)"
+else
+  _skip "biome: a lock file that it skips is no error" "biome not installed"
+fi
 
 _rustfmt_mock=$(_mock_bin)
 cat >"$_rustfmt_mock/rustfmt" <<'EOF'
