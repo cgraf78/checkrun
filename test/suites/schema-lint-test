@@ -995,22 +995,21 @@ fi
 
 echo "=== schema-lint: dependencies from uv ==="
 
-# This uv notes its arguments and then does what FAKE_UV says for a run with and
-# without network: `run` starts the script, `fail` is uv's own failure, and
-# `hang` never answers. The script is started with a Python that has jsonschema.
+# This uv notes its arguments and then does what FAKE_UV says, one word per
+# invocation in order: `run` starts the script, `fail` is uv's own failure,
+# `slow` answers after two seconds, and `hang` never answers. The script is
+# started with a Python that has jsonschema.
 _uv_bin="$_td/uv-bin"
 mkdir -p "$_uv_bin"
 ln -s "$(command -v python3)" "$_uv_bin/python3"
 cat >"$_uv_bin/uv" <<'SH'
 #!/bin/sh
 printf '%s\n' "$*" >>"$FAKE_UV_LOG"
-case " $* " in
-  *" --offline "*) act=${FAKE_UV%,*} ;;
-  *) act=${FAKE_UV#*,} ;;
-esac
+act=$(printf '%s' "$FAKE_UV" | cut -d, -f"$(wc -l <"$FAKE_UV_LOG" | tr -d ' ')")
 case "$act" in
   fail) echo "error: No solution found" >&2; exit 1 ;;
   hang) exec sleep 60 ;;
+  slow) sleep 2 ;;
 esac
 while [ "$1" != python ]; do shift; done
 shift
@@ -1023,6 +1022,7 @@ _run_uv_case() {
   output=$(env -i PATH="$_uv_bin:/usr/bin:/bin" HOME="$_home" FAKE_UV="$1" FAKE_UV_LOG="$_td/uv.log" \
     FAKE_UV_PYTHON="${_uv_python[*]}" UV_CACHE_DIR="$_uv_cache" \
     CHECKRUN_SCHEMA_ASSOCIATIONS="$_policy" \
+    CHECKRUN_SCHEMA_LINT_UV_FETCH_TIMEOUT_SECONDS="${_uv_fetch_timeout:-}" \
     python3 -S "$_uv_script" "${@:2}" 2>&1)
   rc=$?
   set -e
@@ -1045,11 +1045,15 @@ else
   _run_uv_case fail,run "$_uv_bad"
   _assert_exit "uv: an empty cache is filled from the network" 1 "$rc"
   _assert_not_contains "uv: the first failure is not shown" "No solution found" "$output"
-  _run_uv_case fail,fail "$_uv_good"
+  _run_uv_case fail,fail,fail "$_uv_good"
   _assert_exit "uv: its own failure is no finding" 2 "$rc"
   _assert_contains "uv: its own failure is explained" \
     "uv could not provide jsonschema" "$output"
-  _run_uv_case fail,fail --json "$_uv_good"
+  _assert_eq "uv: the cache is tried once more after a failed download" 3 \
+    "$(wc -l <"$_td/uv.log" | tr -d ' ')"
+  _run_uv_case fail,fail,run "$_uv_good"
+  _assert_exit "uv: a cache a parallel run filled rescues the check" 0 "$rc"
+  _run_uv_case fail,fail,fail --json "$_uv_good"
   _assert_exit "uv: its own failure is no finding for JSON callers" 2 "$rc"
   _assert_contains "uv: JSON callers get a record of the failure" \
     '"message":"schema-lint: uv could not provide jsonschema' "$output"
@@ -1058,9 +1062,20 @@ else
   cp "$CHECKRUN_REPO_ROOT"/lib/checkrun/schemas/*.py "$_td/schemas-copy/"
   cp "$CHECKRUN_REPO_ROOT/lib/checkrun/checkrun_paths.py" "$_td/"
   sed 's/^UV_FETCH_TIMEOUT_SECONDS = .*/UV_FETCH_TIMEOUT_SECONDS = 1/' "$SCRIPT" >"$_uv_script"
-  _run_uv_case fail,hang "$_uv_good"
+  _uv_fetch_timeout=soon _run_uv_case fail,hang,fail "$_uv_good"
   _assert_exit "uv: a network that never answers ends the check" 2 "$rc"
   _assert_contains "uv: the missing answer is explained" "no answer in 1 seconds" "$output"
+  _assert_contains "uv: a timeout that is no number keeps the default bound" \
+    "no answer in 1 seconds" "$output"
+  _run_uv_case fail,hang,run "$_uv_good"
+  _assert_exit "uv: a cache filled while the download waited rescues the check" 0 "$rc"
+  _uv_fetch_timeout=5 _run_uv_case fail,slow "$_uv_good"
+  _assert_exit "uv: a caller may raise the download bound" 0 "$rc"
+  _uv_fetch_timeout=1 _run_uv_case fail,slow,fail "$_uv_good"
+  _assert_exit "uv: a caller may lower the download bound" 2 "$rc"
+  _assert_contains "uv: the lowered bound is the one reported" \
+    "no answer in 1 seconds" "$output"
+  unset _uv_fetch_timeout
   sed 's/diagnostics.extend(_validate(policy, path))/raise RuntimeError("boom")/' "$SCRIPT" >"$_uv_script"
   _run_uv_case run,run "$_uv_good"
   _assert_exit "uv: a crash of the check keeps its status" 1 "$rc"

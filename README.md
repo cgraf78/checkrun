@@ -487,6 +487,14 @@ when its validation dependencies are unavailable and `uv` cannot provide them,
 rather than printing a notice and passing. Commit gates treat exit 2 as a
 failure, so a broken install cannot look like a clean run.
 
+Where Python has no `jsonschema`, `schema-lint` gets it through `uv run`,
+from the cache when it can and otherwise by download. The download is
+bounded at 15 seconds so an edit hook stays responsive; a test suite or
+commit gate validating many files on a cold cache may raise the bound with
+`CHECKRUN_SCHEMA_LINT_UV_FETCH_TIMEOUT_SECONDS`. After a failed or timed-out
+download the cache is tried once more, since a parallel run may have filled
+it meanwhile.
+
 The policy is optional when no file exists. Once a policy file is present, it
 must be a regular file; symlinks resolving to regular files are accepted, while
 special files are rejected without reading. Checkrun validates the complete
