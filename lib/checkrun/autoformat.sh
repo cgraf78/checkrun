@@ -708,6 +708,11 @@ _autoformat_main() {
     esac
   done
 
+  # `--` only separates options from files. Left in, it counts as a second file.
+  [ "${1:-}" = "--" ] && shift
+  # The variable names one file, so it cannot be about several.
+  [ "$#" -eq 1 ] || unset CHECKRUN_FORMAT_AS
+
   # Zero file args is a successful no-op — exit before checking yq so a host
   # missing Python or yq doesn't error on commands that wouldn't have run anything
   # anyway (e.g. `autoformat $(get-changed-files)` with an empty result).

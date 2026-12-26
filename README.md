@@ -436,6 +436,14 @@ formatting or spelling churn while still receiving structural validation.
 Checkrun skips spelling for files with a binary prefix, including when applying
 lint fixes.
 
+An editor formats a copy, and the copy has another name than the file. Set
+`CHECKRUN_FORMAT_AS` to the path of the file that a copy stands for, and
+`checkrun format COPY` takes the filetype and the ignore patterns of that file. A
+first line such as `#!/bin/sh` is read from the copy, whose text is newer. Keep
+the copy in the folder of the file, for a symlink in that of its target: config is
+looked up from there. Rules in a tool's own config that name one exact file do not
+match the copy. The variable has no effect when several files are given.
+
 Schema association policy defaults to `associations.json` in the Checkrun
 config root. Set `CHECKRUN_SCHEMA_ASSOCIATIONS` to point at a different policy
 file for a single run, test fixture, or integration harness. Local schema

@@ -607,7 +607,11 @@ def _has_binary_prefix(path: Path) -> bool:
     return b"\0" in chunk and not chunk.startswith((b"\xff\xfe", b"\xfe\xff"))
 
 
-def _infer_filetype(path: Path, registry: dict[str, Any]) -> str | None:
+def _infer_filetype(
+    path: Path, registry: dict[str, Any], *, content: Path | None = None
+) -> str | None:
+    """Infer the filetype of `path`, whose text may be in another file, `content`."""
+
     # Exact filenames win first, then narrow glob patterns, then generic
     # extensions. That lets editor-style associations such as
     # `*color-theme.json` override the broad `.json` language without weakening
@@ -636,13 +640,14 @@ def _infer_filetype(path: Path, registry: dict[str, Any]) -> str | None:
     # Shebang probing is intentionally last and text-only. Extensionless binary
     # files should remain unknown without leaking null bytes or warnings through
     # shell command substitution in hook paths.
-    if ext or not path.is_file():
+    content = content or path
+    if ext or not content.is_file():
         return None
-    chunk = _read_prefix(path)
+    chunk = _read_prefix(content)
     if chunk is None or b"\0" in chunk:
         return None
     try:
-        first = path.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
+        first = content.read_text(encoding="utf-8", errors="ignore").splitlines()[0]
     except (IndexError, OSError):
         return None
     if not first.startswith("#!"):
@@ -967,7 +972,14 @@ def _collect_steps(
     filetype: str | None,
     phase: str,
     context: _PlanningContext,
+    *,
+    config_path: Path | None = None,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Return the planned and the skipped steps of one phase for `path`.
+
+    Configs are looked up from `config_path`, when that is another place.
+    """
+
     # Cross-cutting lint steps intentionally precede backend tool lint so
     # spelling/schema behavior remains independent of language-specific ignores.
     # Exact duplicate dedupe lets overlapping selectors compose without running
@@ -985,7 +997,7 @@ def _collect_steps(
         if not _selector_matches(path, filetype, selector):
             continue
         for step in selector.get(phase, []):
-            planned = _planned_step(registry, path, step, phase, context)
+            planned = _planned_step(registry, config_path or path, step, phase, context)
             if not _path_pattern_matches(path, step.get("pathPatterns", [])):
                 skipped.append(
                     _skipped_record(
@@ -1020,12 +1032,17 @@ def _plan_file(
     *,
     schema_context: _SchemaContext,
     planning_context: _PlanningContext,
+    format_as: str | None = None,
 ) -> dict[str, Any]:
     # Planning inspects local files and config only; it never executes tools.
     # Shell entrypoints consume this as their policy answer and keep adapter
     # invocation separate.
     path = _abs_path(file_arg)
-    filetype = _infer_filetype(path, registry)
+    # A copy is formatted by the rules of the file that it stands for: what its
+    # name and place mean, and whether it is ignored. Only the config comes from
+    # the place of the copy, because that is where the tools themselves look.
+    named = _abs_path(format_as) if format_as else path
+    filetype = _infer_filetype(named, registry, content=path)
     phases = [phase] if phase else ["format", "lint"]
     item: dict[str, Any] = {
         "path": str(path),
@@ -1035,9 +1052,11 @@ def _plan_file(
     for plan_phase in phases:
         if plan_phase == "format":
             config = planning_context.config_root()
-            ignored = _ignore_match(path, config, "format", planning_context)
+            ignored = _ignore_match(named, config, "format", planning_context)
             candidate_steps, skipped = (
-                _collect_steps(registry, path, filetype, "format", planning_context)
+                _collect_steps(
+                    registry, named, filetype, "format", planning_context, config_path=path
+                )
                 if path.is_file()
                 else ([], [])
             )
@@ -1318,6 +1337,9 @@ def _shell_plan_items(
     planning_context = _PlanningContext()
     schema_policy, _, _ = schema_context
     policy_path = schema_policy.policy_path() if phase == "lint" else None
+    # Editors format a copy beside the file. The variable reaches this through
+    # any program between.
+    format_as = os.environ.get("CHECKRUN_FORMAT_AS") if phase == "format" else None
     planned_files = [
         _plan_file(
             registry,
@@ -1325,6 +1347,7 @@ def _shell_plan_items(
             phase,
             schema_context=schema_context,
             planning_context=planning_context,
+            format_as=format_as,
         )
         for file in files
     ]

@@ -30,6 +30,11 @@ when the XDG root is absolute, or
 .I ~/.config/checkrun
 otherwise.
 .TP
+.B CHECKRUN_FORMAT_AS
+Path of the file that the only file argument is a copy of. The copy is formatted
+as that file: its name decides the filetype and the ignore patterns that apply.
+Keep the copy in the folder of the file, where config is looked up.
+.TP
 .B CHECKRUN_PYTHON
 Python interpreter used by Python-backed Checkrun helpers.
 .SH EXIT STATUS
