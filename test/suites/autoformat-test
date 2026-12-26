@@ -2156,6 +2156,88 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# Tests: a copy that stands for another file
+# ---------------------------------------------------------------------------
+
+echo "=== a copy that stands for another file ==="
+
+# The tools only log how they are called, so every platform runs these.
+_as_dir=$(_tmpdir)
+_as_bin=$(_mock_bin)
+_as_log=$_as_dir/calls
+for _tool in shfmt dockerfmt taplo yamlfmt ruff; do
+  printf '#!/bin/sh\necho "%s $*" >>"%s"\n' "$_tool" "$_as_log" >"$_as_bin/$_tool"
+  chmod +x "$_as_bin/$_tool"
+done
+mkdir -p "$_as_dir/config" "$_as_dir/repo/skip"
+printf '%s\n' '*/skip/*.toml' >"$_as_dir/config/format-ignore"
+# as_case NAME FILE TEXT WANT...: a copy of FILE with TEXT calls the tool WANT, or
+# none. FILE itself need not exist: an editor can hold a file that is new.
+as_case() {
+  local name=$1 file=$_as_dir/repo/$2 text=$3 want=$4 copy output
+  copy=${file%/*}/.copy.12.${file##*/}
+  printf '%b' "$text" >"$copy"
+  : >"$_as_log"
+  output=$(CHECKRUN_FORMAT_AS="$file" CHECKRUN_CONFIG_DIR="$_as_dir/config" \
+    PATH="$_as_bin:$PATH" "$AUTOFORMAT" -- "$copy" 2>&1)
+  _assert_eq "format as: $name exits quietly" "0:" "$?:$output"
+  _assert_eq "format as: $name" "$want" "$(cut -d' ' -f1 "$_as_log" | uniq)"
+  if [ -n "$want" ]; then
+    _assert_contains "format as: $name formats the copy" "$copy" "$(cat "$_as_log")"
+  fi
+  rm "$copy"
+}
+as_case "a script is known by the first line of the copy" tool '#!/bin/sh\n:\n' shfmt
+as_case "a text without a first line for it stays" notes 'just text\n' ''
+as_case "an exact name counts" Dockerfile 'FROM a\n' dockerfmt
+as_case "an extension counts" a.toml 'a = 1\n' taplo
+as_case "an ignored file stays" skip/a.toml 'a = 1\n' ''
+printf 'echo old\n' >"$_as_dir/repo/was-text"
+as_case "the copy is newer than the file" was-text '#!/bin/bash\n:\n' shfmt
+# The tools look for a config from the place of the copy, so the plan does too.
+# For a link, an editor can have to keep the copy beside the link.
+mkdir -p "$_as_dir/links"
+: >"$_as_dir/repo/taplo.toml"
+printf 'a = 1\n' | tee "$_as_dir/repo/one.toml" "$_as_dir/repo/.copy.1.one.toml" \
+  >"$_as_dir/links/.copy.1.one.toml"
+ln -s ../repo/one.toml "$_as_dir/links/one.toml"
+# as_link FOLDER: format the copy of the link in FOLDER.
+as_link() {
+  : >"$_as_log"
+  CHECKRUN_FORMAT_AS="$_as_dir/links/one.toml" CHECKRUN_CONFIG_DIR="$_as_dir/config" \
+    PATH="$_as_bin:$PATH" "$AUTOFORMAT" "$_as_dir/$1/.copy.1.one.toml"
+  cat "$_as_log"
+}
+_assert_contains "format as: beside the target of a link, its project's config counts" \
+  "repo/taplo.toml" "$(as_link repo)"
+_assert_not_contains "format as: beside a link, the config of the target does not count" \
+  "repo/taplo.toml" "$(as_link links)"
+# With several files there is no telling which one is meant, also when each file
+# gets a plan of its own because there is no folder for all plans.
+printf '#!/bin/sh\n:\n' >"$_as_dir/repo/two"
+as_several() {
+  : >"$_as_log"
+  CHECKRUN_FORMAT_AS="$_as_dir/repo/skip/a.toml" CHECKRUN_CONFIG_DIR="$_as_dir/config" \
+    PATH="$_as_bin:$PATH" "$AUTOFORMAT" "$_as_dir/repo/one.toml" "$_as_dir/repo/two"
+  cut -d' ' -f1 "$_as_log" | sort -u
+}
+_assert_eq "format as: several files keep their own rules" $'shfmt\ntaplo' "$(as_several)"
+# shellcheck disable=SC2016
+printf '#!/bin/sh\n[ "$1" != -d ] || exit 1\nexec "%s" "$@"\n' \
+  "$(command -v mktemp)" >"$_as_bin/mktemp"
+chmod +x "$_as_bin/mktemp"
+_assert_eq "format as: several files keep their own rules, planned one by one" \
+  $'shfmt\ntaplo' "$(as_several)"
+# Findings are about the file that was given.
+_as_plan() {
+  "$CHECKRUN_REPO_ROOT/lib/checkrun/registry.py" shell-plan --phase lint -- \
+    "$_as_dir/repo/two" | tr '\0' ' '
+}
+_assert_contains "format as: lint has a plan" shellcheck "$(_as_plan)"
+_assert_eq "format as: lint does not follow it" "$(_as_plan)" \
+  "$(CHECKRUN_FORMAT_AS="$_as_dir/repo/one.toml" _as_plan)"
+
+# ---------------------------------------------------------------------------
 # Summary
 # ---------------------------------------------------------------------------
 
