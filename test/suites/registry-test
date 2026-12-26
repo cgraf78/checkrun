@@ -509,6 +509,8 @@ from unittest import mock
 root = Path(sys.argv[1])
 tmp = Path(sys.argv[2]) / "planning-cache"
 tmp.mkdir()
+# Checkrun names resolved paths, and the temporary folder of macOS is a link.
+tmp = tmp.resolve()
 spec = importlib.util.spec_from_file_location(
     "checkrun_registry_cache", root / "lib/checkrun/registry.py"
 )
@@ -525,9 +527,7 @@ target.write_text("value = 1\n", encoding="utf-8")
 
 original_loads = tomllib.loads
 with (
-    mock.patch.object(
-        registry_mod, "_walk_config", wraps=registry_mod._walk_config
-    ) as walk_config,
+    mock.patch.object(Path, "is_file", autospec=True, side_effect=Path.is_file) as is_file,
     mock.patch.object(
         registry_mod.tomllib, "loads", wraps=original_loads
     ) as parse_toml,
@@ -537,10 +537,10 @@ with (
 ):
     registry_mod.plan(registry, [str(target)] * 1000, "lint")
 
-# There are five distinct project-config filenames in this Python lint plan.
-# Files sharing a directory should reuse those five walks and the one parsed
+# Files sharing a directory should reuse its config walks and the one parsed
 # pyproject document for this operation, regardless of file count.
-assert walk_config.call_count == 5, walk_config.call_count
+probed = [call.args[0] for call in is_file.call_args_list if call.args[0].name == "ruff.toml"]
+assert len(probed) == len(set(probed)), probed
 assert parse_toml.call_count == 1, parse_toml.call_count
 assert config_root.call_count == 1, config_root.call_count
 
@@ -576,6 +576,105 @@ finally:
         os.environ.pop("CHECKRUN_CONFIG_DIR", None)
     else:
         os.environ["CHECKRUN_CONFIG_DIR"] = old_config_dir
+
+# The nearest folder decides, and only within it the order of the names.
+nested = tmp / "nested" / "module"
+nested.mkdir(parents=True)
+(nested / "main.go").write_text("package main\n", encoding="utf-8")
+(nested.parent / ".golangci.yml").write_text("", encoding="utf-8")
+(nested / ".golangci.yaml").write_text("", encoding="utf-8")
+resolved = registry_mod.resolve_config(registry, "golangci-lint", nested / "main.go")
+assert resolved["path"] == str(nested / ".golangci.yaml"), resolved
+(nested / ".golangci.yml").write_text("", encoding="utf-8")
+resolved = registry_mod.resolve_config(registry, "golangci-lint", nested / "main.go")
+assert resolved["path"] == str(nested / ".golangci.yml"), resolved
+# But a nested Biome config is read through the one above it, and the like.
+for policy, above, beside in (
+    ("biome-lint", "biome.json", "biome.jsonc"),
+    ("rubocop-lint", ".rubocop.yml", "rubocop.yml"),
+    ("selene", "selene.toml", ".selene.toml"),
+    ("stylua", "stylua.toml", ".editorconfig"),
+):
+    (nested.parent / above).write_text("", encoding="utf-8")
+    (nested / beside).write_text("", encoding="utf-8")
+    resolved = registry_mod.resolve_config(registry, policy, nested / "main.go")
+    assert resolved["path"] == str(nested.parent / above), resolved
+# A shared file without a tool's section does not hide one further up.
+(nested.parent / "pyproject.toml").write_text("[tool.ruff]\n", encoding="utf-8")
+(nested / "pyproject.toml").write_text("[project]\n", encoding="utf-8")
+resolved = registry_mod.resolve_config(registry, "ruff-lint", nested / "a.py")
+assert resolved["path"] == str(nested.parent / "pyproject.toml"), resolved
+
+# Typos reads a project's own list itself and adds the one it is given, so the
+# shared list is the one to pass whenever there is one.
+spelling = tmp / "spelling"
+spelling.mkdir()
+word_file = spelling / "notes.txt"
+word_file.write_text("text\n", encoding="utf-8")
+own_list = spelling / ".typos.toml"
+own_list.write_text("[default]\n", encoding="utf-8")
+shared_list = config_dir / "typos.toml"
+with mock.patch.dict(os.environ, {"CHECKRUN_CONFIG_DIR": str(config_dir)}):
+    resolved = registry_mod.resolve_config(registry, "typos", word_file)
+    assert (resolved["source"], resolved["path"]) == ("project", str(own_list)), resolved
+    shared_list.write_text("[default]\n", encoding="utf-8")
+    resolved = registry_mod.resolve_config(registry, "typos", word_file)
+    assert resolved == {
+        "policy": "typos",
+        "source": "fallback",
+        "path": str(shared_list),
+        "project": str(own_list),
+    }, resolved
+    # Typos reads one file: the first in its own order, in the nearest folder.
+    # Checkrun names the same one.
+    for name, text, nearest in (
+        ("notes/typos.toml", "", True),
+        ("notes/pyproject.toml", "[tool.typos]\n", True),
+        ("notes/pyproject.toml", "[tool.other]\n", False),
+        ("notes/Cargo.toml", "[workspace.metadata.typos]\n", True),
+        ("notes/Cargo.toml", "[package.metadata.typos]\n", True),
+        ("notes/Cargo.toml", "[package]\n", False),
+        ("typos.toml", "", True),
+        ("_typos.toml", "", True),
+        ("Cargo.toml", "[package.metadata.typos]\n", False),
+    ):
+        other = spelling / name
+        other.parent.mkdir(exist_ok=True)
+        other.write_text(text, encoding="utf-8")
+        resolved = registry_mod.resolve_config(registry, "typos", spelling / "notes/n.txt")
+        expected = str(other if nearest else own_list)
+        assert (resolved["path"], resolved["project"]) == (str(shared_list), expected), (
+            name,
+            text,
+            resolved,
+        )
+        other.unlink()
+    # A file that is no text does not stop the plan.
+    (spelling / "notes/pyproject.toml").write_bytes(b"\xff\xfe")
+    resolved = registry_mod.resolve_config(registry, "typos", spelling / "notes/n.txt")
+    assert (resolved["source"], resolved["path"]) == ("fallback", str(shared_list)), resolved
+    (spelling / "notes/pyproject.toml").unlink()
+    # A project's own config works without a home directory.
+    with mock.patch.object(
+        registry_mod, "_config_root", side_effect=registry_mod.checkrun_paths.PathPolicyError("no")
+    ):
+        resolved = registry_mod.resolve_config(registry, "typos", word_file)
+    assert (resolved["source"], resolved["path"]) == ("project", str(own_list)), resolved
+    # A table in another program's file cannot be passed, also through a link.
+    shared_list.unlink()
+    (spelling / "notes/real.toml").write_text("[package.metadata.typos]\n", encoding="utf-8")
+    (spelling / "notes/Cargo.toml").symlink_to("real.toml")
+    resolved = registry_mod.resolve_config(registry, "typos", spelling / "notes/n.txt")
+    assert (resolved["source"], resolved["path"]) == (
+        "native",
+        str(spelling / "notes/real.toml"),
+    ), resolved
+    (spelling / "notes/Cargo.toml").unlink()
+    shared_list.write_text("[default]\n", encoding="utf-8")
+    own_list.unlink()
+    resolved = registry_mod.resolve_config(registry, "typos", word_file)
+    assert (resolved["source"], resolved["path"]) == ("fallback", str(shared_list)), resolved
+    shared_list.unlink()
 
 biome = tmp / "biome.json"
 sibling = tmp / "sibling.json"

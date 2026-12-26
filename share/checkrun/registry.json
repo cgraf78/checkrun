@@ -216,12 +216,14 @@
     "biome-format": {
       "project": [{ "file": "biome.json" }, { "file": "biome.jsonc" }],
       "fallback": { "file": "biome.json" },
-      "selfConfigGuard": true
+      "selfConfigGuard": true,
+      "nameBeforePlace": true
     },
     "biome-lint": {
       "project": [{ "file": "biome.json" }, { "file": "biome.jsonc" }],
       "fallback": { "file": "biome.json" },
-      "selfConfigGuard": true
+      "selfConfigGuard": true,
+      "nameBeforePlace": true
     },
     "checkmake": {
       "project": [{ "file": "checkmake.ini" }],
@@ -281,7 +283,8 @@
         { "file": "rubocop.yml" },
         { "file": "rubocop.yaml" }
       ],
-      "fallback": { "file": "rubocop.yml" }
+      "fallback": { "file": "rubocop.yml" },
+      "nameBeforePlace": true
     },
     "rubocop-lint": {
       "project": [
@@ -290,7 +293,8 @@
         { "file": "rubocop.yml" },
         { "file": "rubocop.yaml" }
       ],
-      "fallback": { "file": "rubocop.yml" }
+      "fallback": { "file": "rubocop.yml" },
+      "nameBeforePlace": true
     },
     "ruff-format": {
       "project": [
@@ -338,7 +342,8 @@
     },
     "selene": {
       "project": [{ "file": "selene.toml" }, { "file": ".selene.toml" }],
-      "fallback": { "file": "selene.toml" }
+      "fallback": { "file": "selene.toml" },
+      "nameBeforePlace": true
     },
     "shellcheck": {
       "project": [{ "file": ".shellcheckrc" }],
@@ -354,7 +359,8 @@
         { "file": ".stylua.toml" },
         { "file": ".editorconfig" }
       ],
-      "fallback": { "file": "stylua.toml" }
+      "fallback": { "file": "stylua.toml" },
+      "nameBeforePlace": true
     },
     "taplo-format": {
       "project": [{ "file": "taplo.toml" }, { "file": ".taplo.toml" }],
@@ -366,8 +372,22 @@
       "native": "none"
     },
     "typos": {
-      "project": [{ "file": ".typos.toml" }, { "file": "typos.toml" }],
-      "fallback": { "file": "typos.toml" }
+      "project": [
+        { "file": "typos.toml" },
+        { "file": "_typos.toml" },
+        { "file": ".typos.toml" },
+        {
+          "file": "Cargo.toml",
+          "contains": { "format": "toml", "query": ["workspace", "metadata", "typos"] }
+        },
+        {
+          "file": "Cargo.toml",
+          "contains": { "format": "toml", "query": ["package", "metadata", "typos"] }
+        },
+        { "file": "pyproject.toml", "contains": { "format": "toml", "query": ["tool", "typos"] } }
+      ],
+      "fallback": { "file": "typos.toml" },
+      "addsFallback": true
     },
     "yamlfmt": {
       "project": [{ "file": ".yamlfmt" }],

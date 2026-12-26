@@ -21,16 +21,21 @@ _typos_status() {
   return 2
 }
 
+# Name the selected typos file $2 with source $1 in the caller's `args`. Typos
+# reads the project's own file itself and adds the one that it is given, so the
+# shared one comes on top.
+_typos_config() {
+  [ "$1" = "native" ] || [ -z "$2" ] || args=(--config "$2")
+}
+
 _lint_typos() {
   # Positional contract from _lint_dispatch: $1 file, $2 dir, $3 config_source,
-  # $4 config_path. typos accepts a single --config regardless of source.
-  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" tool_rc
+  # $4 config_path.
+  local file="$1" _dir="$2" config_source="$3" config_path="${4:-}" tool_rc
   command -v typos &>/dev/null || return 0
 
   local args=()
-  # The registry selects project or fallback spelling policy once. Typos accepts
-  # both through the same flag, so execution should not repeat its own walk.
-  [ -n "$config_path" ] && args=(--config "$config_path")
+  _typos_config "$config_source" "$config_path"
 
   if [ "$json" -eq 1 ]; then
     local out err_file msg status
@@ -85,12 +90,12 @@ _lint_typos() {
 }
 
 _lint_typos_clean_batch() {
-  local _config_source="$1" config_path="$2"
+  local config_source="$1" config_path="$2"
   local args=()
   shift 2
   command -v typos &>/dev/null || return 0
 
-  [ -n "$config_path" ] && args=(--config "$config_path")
+  _typos_config "$config_source" "$config_path"
   typos ${args[@]+"${args[@]}"} "$@"
 }
 

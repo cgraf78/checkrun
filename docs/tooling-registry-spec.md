@@ -426,7 +426,7 @@ not own the content of those files.
 
 The plan engine should resolve each policy into one of:
 
-- `project`: a project-local config exists
+- `project`: a project-local config exists, and is the one to pass
 - `fallback`: a config under the configured fallback root exists
 - `none`: no config applies
 - `native`: the tool should rely on native discovery
@@ -447,7 +447,16 @@ Config root semantics:
   because several tools change cwd or discover configs from cwd instead of the
   target file path.
 - project-local config walks start at the target file directory and walk upward.
-- project-local config must win over fallback config.
+- the nearest folder that has any of a policy's `project` files decides, and
+  within it the first of them in the policy's order. With `nameBeforePlace`, each
+  name is searched up to the top before the next one instead: Biome reads a
+  nested config through the one above it, Stylua takes any `stylua.toml` before
+  an `.editorconfig`, and RuboCop and selene do not know the second names.
+- project-local config must win over fallback config. A policy with
+  `addsFallback` is the exception: its tool reads the project config itself and
+  adds the one it is given, so the plan selects the fallback and names the
+  project config as `project`. Such a policy lists the files that the tool looks
+  for, in its order.
 - fallback config is used only when the fallback file exists.
 
 Policy should support parser-backed config detection such as `pyproject.toml`
