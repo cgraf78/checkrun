@@ -432,6 +432,36 @@ _assert_file_exists "refs: a draft-04 \`id\` sets the base for relative refs" \
 _assert_not_contains "refs: \$ref inside examples is never fetched" "never-fetched" "$output"
 _assert_not_contains "refs: meta-schema refs are never fetched" "json-schema.org" "$output"
 
+# A payload fetched from a source repository can reference a sibling its
+# canonical `$id` host has not published yet (SchemaStore's pyproject schema
+# referenced a new partial before json.schemastore.org served it). The
+# reference is vendored under its canonical URL, fetched from beside the
+# source, and the substitution is named in the output.
+mkdir -p "$_rremote/mirror"
+cat >"$_rremote/mirror/leaf.json" <<'JSON'
+{"$schema":"http://json-schema.org/draft-07/schema#","type":"boolean"}
+JSON
+cat >"$_rremote/mirror/root.json" <<JSON
+{"\$schema":"http://json-schema.org/draft-07/schema#","\$id":"file://$_rremote/cdn/root.json","properties":{"leaf":{"\$ref":"leaf.json"}}}
+JSON
+_mirror_policy="$_rtd/mirror-associations.json"
+cat >"$_mirror_policy" <<JSON
+{"version": 1, "schemaDataDir": "$_rschemas", "associations": [
+  {"name": "Mirror", "format": "json", "schema": "mirror.schema.json",
+   "source": "file://$_rremote/mirror/root.json", "matches": ["mirror.json"], "enforce": true}
+]}
+JSON
+set +e
+output=$(CHECKRUN_SCHEMA_ASSOCIATIONS="$_mirror_policy" "$SCRIPT" 2>&1)
+rc=$?
+set -e
+_assert_exit "refs: an unpublished canonical reference falls back to the source sibling" 0 "$rc"
+_assert_file_exists "refs: the fallback document is vendored under its canonical URL" \
+  "$_rschemas/refs/_local$_rremote/cdn/leaf.json"
+_assert_contains "refs: the source-relative fallback is named, not silent" \
+  "fetched source-relative file://$_rremote/mirror/leaf.json after file://$_rremote/cdn/leaf.json failed" \
+  "$output"
+
 # Two payloads sharing a reference fetch it once per run.
 rm -rf -- "$_rschemas/refs"
 set +e

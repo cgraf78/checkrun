@@ -281,8 +281,18 @@ def _schema_walk(document: Any, url: str) -> list[tuple[dict[str, Any], str]]:
     return walked
 
 
-def _remote_refs(document: Any, url: str) -> list[str]:
+def _remote_refs(document: Any, url: str) -> list[tuple[str, str | None]]:
     """Return the external documents `document` references, without fragments.
+
+    Each entry is the reference resolved against its resolution base (the
+    identity validation will look up, so the one vendoring keys on) plus,
+    when it differs, the same relative reference resolved against the
+    document's retrieval URL. The second form is only a fetch fallback: a
+    payload fetched from a source repository can reference a sibling document
+    its canonical `$id` host has not published yet (SchemaStore added
+    `partial-poetry-dynamic-versioning.json` to its repo and to
+    `pyproject.json` before `json.schemastore.org` served it), and the
+    sibling beside the source is that same document.
 
     References to the document's own URL or any id inside it resolve within
     the document (SchemaStore's root `$id` even differs from its fetch URL),
@@ -295,18 +305,19 @@ def _remote_refs(document: Any, url: str) -> list[str]:
     own = {urllib.parse.urldefrag(url).url} | {
         urllib.parse.urldefrag(base).url for _contents, base in walked
     }
-    found: list[str] = []
+    found: list[tuple[str, str | None]] = []
     for contents, base in walked:
         ref = contents.get("$ref")
         if not isinstance(ref, str) or ref.startswith("#"):
             continue
         target = urllib.parse.urldefrag(urllib.parse.urljoin(base, ref)).url
-        if not target or target in own or target in found:
+        if not target or target in own or target in [known for known, _ in found]:
             continue
         try:
             meta_schemas.contents(target)
         except LookupError:
-            found.append(target)
+            fallback = urllib.parse.urldefrag(urllib.parse.urljoin(url, ref)).url
+            found.append((target, fallback if fallback != target else None))
     return found
 
 
@@ -376,8 +387,10 @@ def _vendor_refs(
     queue: list[tuple[Any, str]] = [(schema, candidate.source)]
     while queue:
         document, url = queue.pop(0)
-        for target in _remote_refs(document, url):
+        for target, fallback in _remote_refs(document, url):
             _check_ref_scheme(url, target)
+            if fallback is not None:
+                _check_ref_scheme(url, fallback)
             path = schema_policy._vendored_ref_path(candidate.destination, target)
             label = f"{candidate.name} ref"
             if path is None:
@@ -387,22 +400,48 @@ def _vendor_refs(
             seen.add(path)
             if len(seen) > MAX_VENDORED_REFS:
                 raise RefreshError(f"more than {MAX_VENDORED_REFS} referenced documents")
+            fetched_from = target
             try:
                 referenced = _decode_schema(_read_url(target, timeout=timeout))
             except RefreshError as exc:
-                raise RefreshError(f"$ref {target}: {exc}") from exc
+                if fallback is None:
+                    raise RefreshError(f"$ref {target}: {exc}") from exc
+                try:
+                    referenced = _decode_schema(_read_url(fallback, timeout=timeout))
+                except RefreshError as fallback_exc:
+                    raise RefreshError(
+                        f"$ref {target}: {exc} "
+                        f"(source-relative {fallback}: {fallback_exc})"
+                    ) from fallback_exc
+                fetched_from = fallback
+            # Name the fallback in the result: the canonical host lagging its
+            # source repo is exactly the drift a refresh log should show, not
+            # a silent substitution.
+            note = (
+                f"fetched source-relative {fallback} after {target} failed"
+                if fetched_from != target
+                else ""
+            )
             content = _encoded(referenced)
             existing = _read_existing(path)
             if existing == content:
-                results.append(Result("current", label, path, target))
+                results.append(Result("current", label, path, target, note))
             elif check:
                 message = "would update" if existing is not None else "would create"
-                results.append(Result("changed", label, path, target, message))
+                results.append(
+                    Result(
+                        "changed",
+                        label,
+                        path,
+                        target,
+                        f"{message}; {note}" if note else message,
+                    )
+                )
             else:
                 _write_atomic(path, content)
                 status = "updated" if existing is not None else "created"
-                results.append(Result(status, label, path, target))
-            queue.append((referenced, target))
+                results.append(Result(status, label, path, target, note))
+            queue.append((referenced, fetched_from))
     return results
 
 
