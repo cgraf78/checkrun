@@ -1,0 +1,184 @@
+#!/usr/bin/env bash
+# Verify that a file of a repository has the same result wherever checkrun starts:
+# tools that look around in their working directory start in its root.
+
+set -o pipefail
+export NO_COLOR=1
+
+CHECKRUN_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"
+CHECKRUN_REPO_ROOT="$(cd -- "$CHECKRUN_TEST_DIR/.." && pwd -P)"
+
+# shellcheck source=../helpers.sh
+. "$CHECKRUN_TEST_DIR/helpers.sh"
+
+echo "=== start folder ==="
+
+root=$(cd -- "$(_tmpdir)" && pwd -P)
+export LOG=$root/log ROOT=$root CHECKRUN_CONFIG_DIR=$root/config
+unset RUFF_CACHE_DIR
+mkdir -p "$root/config" "$root/bin" "$root/one repo/.git" "$root/one repo/sub/deep" "$root/two/sub" "$root/loose/sub"
+: >"$root/two/.git" # as in a linked worktree
+
+# A temporary folder may itself be in a repository.
+inside=no above=$root
+while [ -n "$above" ]; do
+  above=${above%/*}
+  for marker in .git .sl .hg .jj; do [ ! -e "$above/$marker" ] || inside=yes; done
+done
+
+# Each tool notes where it starts and which files it gets.
+for tool in ruff stylua shellcheck biome taplo actionlint editorconfig-checker; do
+  cat >"$root/bin/$tool" <<'TOOL'
+#!/usr/bin/env bash
+files=""
+for argument in "$@"; do
+  case $argument in
+    --no-cache) files+=" $argument" ;;
+    --write | --fix) files+=${NOTE_FIX:+ $argument} ;;
+    */biome.json) files+=" with ${argument#"$ROOT/"}" ;;
+    /*.*) [ ! -f "$argument" ] || files+=" ${argument##*/}" ;;
+  esac
+done
+[ -z "$files" ] || printf '%s in %s:%s\n' "${0##*/}" "${PWD##*/}" "$files" >>"$LOG"
+TOOL
+  chmod +x "$root/bin/$tool"
+done
+for tool in yq typos selene shfmt yamlfmt yamllint zizmor; do printf '#!/bin/sh\n' >"$root/bin/$tool"; done
+chmod +x "$root/bin/"*
+export PATH="$root/bin:$PATH"
+
+for file in py lua sh css toml; do
+  printf '\n' >"$root/one repo/sub/deep/a.$file"
+  printf '\n' >"$root/one repo/b.$file"
+  printf '\n' >"$root/two/sub/c.$file"
+  printf '\n' >"$root/loose/sub/d.$file"
+done
+
+ln -s "$root/one repo/b.py" "$root/loose/sub/link.py"
+
+# What format or lint, $1, notes in directory $2 for the other arguments.
+_starts() {
+  local command=$1 from=$2
+  shift 2
+  : >"$LOG"
+  (cd -- "$from" && "$CHECKRUN_REPO_ROOT/bin/$command" "$@") >/dev/null 2>&1
+  sort -u "$LOG" | tr '\n' ';'
+}
+
+for command in autoformat autolint; do
+  case $command in
+    autoformat) last="stylua in one repo: a.lua;" ;;
+    autolint) last="shellcheck in one repo: a.sh;" ;;
+  esac
+  for from in "one repo" "one repo/sub/deep" two loose/sub ""; do
+    _assert_eq "$command starts tools in the repository, called from '${from:-elsewhere}'" \
+      "biome in one repo: a.css;ruff in one repo: a.py;$last" \
+      "$(_starts "$command" "$root/$from" "$root/one repo/sub/deep/a."{py,lua,sh,css})"
+  done
+  _assert_eq "$command: a path from the caller's folder is still found" "ruff in one repo: a.py;" \
+    "$(_starts "$command" "$root/one repo/sub" deep/a.py)"
+  _assert_eq "$command: a file marks a repository as well" "ruff in two: c.py;" \
+    "$(_starts "$command" "$root" "$root/two/sub/c.py")"
+  if [ "$inside" = no ]; then
+    _assert_eq "$command: without a repository, the caller decides" "ruff in loose: d.py;" \
+      "$(_starts "$command" "$root/loose" sub/d.py)"
+  else
+    _skip "$command: without a repository, the caller decides (TMPDIR is in a repository)"
+  fi
+  _assert_eq "$command: files of one repository still share a start" "ruff in one repo: b.py a.py;" \
+    "$(_starts "$command" "$root" "$root/one repo/b.py" "$root/one repo/sub/deep/a.py")"
+  _assert_eq "$command: files of two repositories do not" "ruff in one repo: b.py;ruff in two: c.py;" \
+    "$(_starts "$command" "$root" "$root/one repo/b.py" "$root/two/sub/c.py")"
+  _assert_eq "$command: a link belongs to the repository that it leads to" "ruff in one repo: b.py;" \
+    "$(_starts "$command" "$root" "$root/loose/sub/link.py")"
+  _assert_eq "$command: CDPATH has no say" "ruff in two: c.py;" \
+    "$(CDPATH=$root/loose _starts "$command" "$root" two/sub/c.py)"
+  _assert_eq "$command starts Taplo in the repository" "taplo in one repo: a.toml;" \
+    "$(_starts "$command" "$root/two" "$root/one repo/sub/deep/a.toml")"
+  _assert_eq "$command: a relative PATH entry still counts from the caller" "ruff in two: c.py;" \
+    "$(PATH="bin:${PATH#*:}" _starts "$command" "$root" two/sub/c.py)"
+  _assert_eq "$command: an empty PATH entry is the caller's folder" "ruff in two: c.py;" \
+    "$(PATH=":${PATH#*:}" _starts "$command" "$root/bin" ../two/sub/c.py)"
+
+  # Biome refuses a config below its start.
+  printf '{}\n' >"$root/one repo/sub/biome.json"
+  _assert_eq "$command starts Biome beside the project's config" "biome in sub: a.css;" \
+    "$(_starts "$command" "$root" "$root/one repo/sub/deep/a.css")"
+  _assert_eq "$command starts Biome beside a config that it checks" "biome in sub: with one repo/sub/biome.json;" \
+    "$(_starts "$command" "$root" "$root/one repo/sub/biome.json")"
+  rm "$root/one repo/sub/biome.json"
+done
+
+mkdir -p "$root/one repo/.github/workflows"
+printf 'on: push\n' >"$root/one repo/.github/workflows/w.yml"
+for option in "" --json --fix; do
+  noted=""
+  [ "$option" != --fix ] || noted=" --fix"
+  export NOTE_FIX=1
+  _assert_eq "autolint $option: Ruff starts in the repository" "ruff in one repo:$noted a.py;" \
+    "$(_starts autolint "$root" ${option:+"$option"} "$root/one repo/sub/deep/a.py")"
+  _assert_eq "autolint $option: ShellCheck starts in the repository" "shellcheck in one repo: a.sh;" \
+    "$(_starts autolint "$root" ${option:+"$option"} "$root/one repo/sub/deep/a.sh")"
+  _assert_eq "autolint $option: Biome starts in the repository" "biome in one repo:${noted:+ --write} a.css;" \
+    "$(_starts autolint "$root" ${option:+"$option"} "$root/one repo/sub/deep/a.css")"
+  _assert_eq "autolint $option: Taplo starts in the repository" "taplo in one repo: a.toml;" \
+    "$(_starts autolint "$root" ${option:+"$option"} "$root/one repo/sub/deep/a.toml")"
+  _assert_eq "autolint $option: actionlint starts in the repository" "actionlint in one repo: w.yml;" \
+    "$(_starts autolint "$root" ${option:+"$option"} "$root/one repo/.github/workflows/w.yml")"
+done
+
+unset NOTE_FIX
+
+# The planner names a linked config by what it leads to.
+mkdir -p "$root/one repo/conf"
+printf '[*.lua]\nindent_style = space\n' >"$root/one repo/conf/editorconfig"
+ln -s conf/editorconfig "$root/one repo/.editorconfig"
+_assert_eq "autoformat leaves a linked .editorconfig to Stylua" "stylua in one repo: b.lua a.lua;" \
+  "$(_starts autoformat "$root" "$root/one repo/b.lua" "$root/one repo/sub/deep/a.lua")"
+rm "$root/one repo/.editorconfig"
+printf '{}\n' >"$root/one repo/conf/biome.json"
+ln -s conf/biome.json "$root/one repo/biome.json"
+_assert_eq "autolint starts Biome where a linked config is, not where it leads" "biome in one repo: a.css;" \
+  "$(_starts autolint "$root" "$root/one repo/sub/deep/a.css")"
+rm "$root/one repo/biome.json"
+printf '{}\n' >"$root/biome.json"
+_assert_eq "autolint starts Biome in the repository for a config above it" "biome in one repo: a.css;" \
+  "$(_starts autolint "$root" "$root/one repo/sub/deep/a.css")"
+rm "$root/biome.json"
+
+_assert_eq "autoformat splits Stylua's files by repository" "stylua in one repo: b.lua;stylua in two: c.lua;" \
+  "$(_starts autoformat "$root" "$root/one repo/b.lua" "$root/two/sub/c.lua")"
+printf 'root = true\n' >"$root/one repo/sub/.editorconfig"
+_assert_eq "autolint starts editorconfig-checker in the repository" "editorconfig-checker in one repo: .editorconfig;" \
+  "$(_starts autolint "$root" "$root/one repo/sub/.editorconfig")"
+rm "$root/one repo/sub/.editorconfig"
+
+for marker in .sl .hg .jj; do
+  mkdir -p "$root/marked$marker/$marker" "$root/marked$marker/sub"
+  printf '\n' >"$root/marked$marker/sub/e.py"
+  _assert_eq "autolint: $marker marks a repository" "ruff in marked$marker: e.py;" \
+    "$(_starts autolint "$root" "$root/marked$marker/sub/e.py")"
+done
+
+if [ "$(id -u)" -ne 0 ]; then
+  chmod 555 "$root/two"
+  for command in autoformat autolint; do
+    _assert_eq "$command: Ruff has no cache where it cannot write" "ruff in two: c.py --no-cache;" \
+      "$(_starts "$command" "$root" "$root/two/sub/c.py")"
+    _assert_eq "$command: a cache elsewhere stays in use" "ruff in two: c.py;" \
+      "$(RUFF_CACHE_DIR=$root/cache _starts "$command" "$root" "$root/two/sub/c.py")"
+  done
+  if [ "$inside" = no ]; then
+    _assert_eq "autolint: the same holds where it is called from" "ruff in two: d.py --no-cache;" \
+      "$(_starts autolint "$root/two" "$root/loose/sub/d.py")"
+  fi
+  chmod 755 "$root/two"
+  mkdir -m 555 "$root/two/.ruff_cache"
+  _assert_eq "autolint: Ruff has no cache where that one is not writable" "ruff in two: c.py --no-cache;" \
+    "$(_starts autolint "$root" "$root/two/sub/c.py")"
+  rmdir "$root/two/.ruff_cache"
+else
+  _skip "Ruff's cache in a read-only repository (root can write everywhere)"
+fi
+
+_test_summary

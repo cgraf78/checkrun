@@ -196,6 +196,13 @@ stdout when there are findings, and never with `--json`. It does not change the
 exit status. `php` and `editorconfig-checker` are not named, because other
 programs have the same names.
 
+Within a repository, a file has the same result from whichever folder `format` or
+`lint` is called. Ruff, Stylua, ShellCheck, Biome, Taplo, actionlint, and
+editorconfig-checker look around where they start, so Checkrun starts them in the
+root of the repository, and Biome beside a config below that. Some print paths
+relative to that folder. Outside a repository they start where Checkrun was
+called.
+
 Tools that [mise](https://mise.jdx.dev) installed for the user are found even
 when neither its shims nor its tools are on `PATH`, as in a process that no login
 shell started. They come before the directories of the system. This needs plain

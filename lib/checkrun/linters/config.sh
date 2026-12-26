@@ -186,7 +186,7 @@ _lint_editorconfig() {
 
   # -config is for editorconfig-checker's JSON config, not the .editorconfig
   # rules file being linted, so pass the target file positionally.
-  _lint_text_command "editorconfig-checker" "$file" "$cmd" "$file"
+  _lint_text_command "editorconfig-checker" "$file" _checkrun_in_root "$file" "$cmd" "$file"
 }
 
 _lint_systemd_unit() {
@@ -232,7 +232,7 @@ _lint_taplo() {
 
   if [ "$json" -eq 1 ]; then
     err=$(
-      RUST_LOG=error taplo check --colors never \
+      RUST_LOG=error _checkrun_in_root "$file" taplo check --colors never \
         ${args[@]+"${args[@]}"} "$file" 2>&1 1>/dev/null
     )
     tool_rc=$?
@@ -243,7 +243,7 @@ _lint_taplo() {
       rc=$tool_rc
     fi
   else
-    RUST_LOG=error taplo check ${args[@]+"${args[@]}"} "$file" || rc=$?
+    RUST_LOG=error _checkrun_in_root "$file" taplo check ${args[@]+"${args[@]}"} "$file" || rc=$?
   fi
 
   return "$rc"
