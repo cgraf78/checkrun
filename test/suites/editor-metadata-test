@@ -198,7 +198,10 @@ assert "$HOME/.config/example/dependency-*.json" in dependency["fileMatch"]
 local_url = "file://$HOME/.local/share/checkrun/schemas/local.schema.json"
 assert data["schemas"]["yaml"][local_url] == sorted(data["schemas"]["yaml"][local_url])
 assert "$HOME/.config/example/local.yml" in data["schemas"]["yaml"][local_url]
-assert "https://example.invalid/remote.schema.json" in data["schemas"]["toml"].values()
+# A TOML server reads the address itself, so it gets the file that lint reads.
+assert set(data["schemas"]["toml"].values()) == {
+    "file://$HOME/.local/share/checkrun/schemas/remote.schema.json"
+}
 
 for forbidden in (str(fixture_root), str(repo_root)):
     assert forbidden not in raw
@@ -266,9 +269,76 @@ def normalized(config):
 
 materialized = normalized(materialize_config(portable))
 expected = normalized(legacy)
+# Only the portable form names the local file of a TOML schema.
+public = "https://example.invalid/remote.schema.json"
+local = "file://" + home + "/.local/share/checkrun/schemas/remote.schema.json"
+assert set(expected["toml"].values()) == {public}
+expected["toml"] = dict.fromkeys(expected["toml"], local)
 assert materialized == expected, (materialized, expected)
 PY
 _assert_exit "editor metadata: portable schemas round-trip to legacy LSP semantics" 0 "$?"
+
+# The local file for each public address, as an editor asks for it.
+_copies_policy="$_td/copies.json"
+_schemas="$_td/schemas"
+_refs="$_schemas/refs/example.invalid"
+_own="$_schemas/refs/own.invalid"
+mkdir -p "$_refs/deep" "$_own/deep" "$_own/below" "$_schemas/refs/other.invalid"
+printf '[]\n' >"$_schemas/list.json"
+printf '{' >"$_schemas/damaged.json"
+printf '{}\n' | tee "$_refs/part.json" "$_refs/deep/part.json" "$_refs/one.json" \
+  "$_own/deep/part.json" "$_own/below/own.json" \
+  "$_schemas/refs/other.invalid/a?b.json" >/dev/null
+python3 - "$_copies_policy" "$_schemas" <<'PY'
+import json
+import sys
+
+for name, identity in {
+    "one": "https://own.invalid/one.json#",
+    "two": "https://example.invalid/one.json",
+    "three": "http://plain.invalid/three.json",
+}.items():
+    with open(f"{sys.argv[2]}/{name}.json", "w", encoding="utf-8") as file:
+        json.dump({"$id": identity}, file)
+
+names = ["one", "two", "three", "list", "damaged", "missing"]
+entries = [
+    {"schema": f"{name}.json", "source": f"https://example.invalid/{name}.json"} for name in names
+]
+entries[2]["source"] = "http://example.invalid/three.json"
+entries.append({"schema": "a/dependency.json", "dependency": "example/dependency"})
+entries.append({"editorSource": "vscode://schemas/settings", "enforce": False})
+for index, entry in enumerate(entries):
+    entry |= {"name": str(index), "format": "json", "matches": [f"{index}.json"]}
+    entry.setdefault("enforce", True)
+policy = {"version": 1, "schemaDataDir": sys.argv[2], "associations": entries}
+with open(sys.argv[1], "w", encoding="utf-8") as file:
+    json.dump(policy, file)
+PY
+rm -f "$_shdeps_marker"
+copies=$(HOME="$_home_one" CHECKRUN_SCHEMA_ASSOCIATIONS="$_copies_policy" \
+  SHDEPS_MARKER="$_shdeps_marker" PATH="$_mock:$PATH" \
+  python3 "$POLICY_SCRIPT" --local-copies | jq -r 'to_entries | sort_by(.key)[] | "\(.key) \(.value)"')
+_assert_eq "local copies: payloads, their own addresses, and what they refer to" \
+  "https://example.invalid/below/own.json $_own/below/own.json
+https://example.invalid/deep/part.json $_refs/deep/part.json
+https://example.invalid/list.json $_schemas/list.json
+https://example.invalid/one.json $_schemas/one.json
+https://example.invalid/part.json $_refs/part.json
+https://example.invalid/two.json $_schemas/two.json
+https://own.invalid/below/own.json $_own/below/own.json
+https://own.invalid/deep/part.json $_own/deep/part.json
+https://own.invalid/one.json $_schemas/one.json" "$copies"
+_assert_eq "local copies: no dependency is looked up" "" "$(cat "$_shdeps_marker" 2>/dev/null || true)"
+_assert_eq "local copies: none without a policy" '{}' \
+  "$(env -u CHECKRUN_SCHEMA_POLICY_REQUIRED HOME="$_home_two" \
+    CHECKRUN_SCHEMA_ASSOCIATIONS="$_td/no-policy.json" python3 "$POLICY_SCRIPT" --local-copies)"
+set +e
+output=$(CHECKRUN_SCHEMA_ASSOCIATIONS="$_copies_policy" \
+  python3 "$POLICY_SCRIPT" --local-copies --lsp-schemas 2>&1)
+rc=$?
+set -e
+_assert_exit "local copies: one mode at a time" 2 "$rc"
 
 set +e
 output=$("$CHECKRUN" editor-metadata 2>&1)

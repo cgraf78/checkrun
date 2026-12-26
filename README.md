@@ -383,6 +383,11 @@ Public functions:
   `toml_schema_associations(opts)` return the corresponding LSP schema maps.
 - `yaml_before_init(opts)` returns a yamlls `before_init` callback that merges
   Checkrun's YAML schema policy with SchemaStore when SchemaStore is installed.
+- `serve_schemas(kind, config, opts)` lets a `"json"` or `"yaml"` language server
+  read the schemas that `checkrun lint` reads. The server asks Neovim, which
+  answers from the local copies and downloads other schemas with curl. It changes
+  the LSP client `config` and returns it. TOML servers cannot ask, so the editor
+  metadata names the local files for them.
 
 Supported options are `command`, `env`, `cwd`, direct `capabilities` or
 `config` tables for tests/pre-fetched callers, and `script`/`python` for the

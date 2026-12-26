@@ -25,6 +25,34 @@ invalid_editor_metadata="$td/checkrun-editor-metadata-invalid.json"
 dependency_root="$td/dependency"
 lua_test="$td/checkrun-nvim-test.lua"
 
+# Schemas for the language servers: two local copies, and a curl that has one more.
+copies_cmd="$td/checkrun-copies"
+curl_log="$td/curl.log"
+mkdir -p "$td/bin"
+printf '{"title": "local"}\n' >"$td/local.json"
+cat >"$copies_cmd" <<SH
+#!/usr/bin/env bash
+echo start >>"$td/copies.log"
+echo '{"https://example.invalid/a.json": "$td/local.json", "https://example.invalid/gone.json": "$td/gone.json"}'
+SH
+cat >"$td/bin/curl" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >>"$curl_log"
+case "\$*" in
+  *"--url https://example.invalid/"[bg]*) echo downloaded ;;
+  *"--url https://example.invalid/large"*) exec head -c 30000000 /dev/zero ;;
+  *"--url https://example.invalid/many"*)
+    touch "$td/running.\$\$"
+    ls "$td" | grep -c '^running' >>"$td/parallel.log"
+    sleep 0.1
+    rm "$td/running.\$\$"
+    echo "\${@: -1}"
+    ;;
+  *) echo "curl: (6) no such host" >&2; exit 6 ;;
+esac
+SH
+chmod +x "$copies_cmd" "$td/bin/curl"
+
 cat >"$capabilities_cmd" <<'SH'
 #!/usr/bin/env bash
 cat <<'JSON'
@@ -134,6 +162,9 @@ local invalid_editor_metadata_path = assert(
   os.getenv("CHECKRUN_INVALID_EDITOR_METADATA"),
   "CHECKRUN_INVALID_EDITOR_METADATA missing"
 )
+local copies_cmd = assert(os.getenv("CHECKRUN_COPIES_CMD"))
+local copies_log = assert(os.getenv("CHECKRUN_COPIES_LOG"))
+local curl_log = assert(os.getenv("CHECKRUN_CURL_LOG"))
 local dependency_root = assert(os.getenv("CHECKRUN_DEPENDENCY_ROOT"), "CHECKRUN_DEPENDENCY_ROOT missing")
 local checkrun_nvim = dofile(root .. "/lib/checkrun/nvim.lua")
 
@@ -286,6 +317,116 @@ assert_eq(
   config.settings.yaml.schemas["https://example.invalid/yaml.schema"][1]
 )
 
+-- Ask as Neovim does for a server: in a coroutine that nobody waits for.
+local function ask(config, ...)
+  local answers = {}
+  for index, params in ipairs({ ... }) do
+    coroutine.wrap(function()
+      local ok, text, err = pcall(config.handlers["vscode/content"], nil, params, {})
+      answers[index] = { ok = ok, text = text, err = err }
+    end)()
+  end
+  local count = select("#", ...)
+  assert(
+    vim.wait(10000, function()
+      return vim.tbl_count(answers) == count
+    end, 5),
+    "schema requests end: " .. vim.inspect(answers)
+  )
+  return answers
+end
+
+local copies = { command = { copies_cmd } }
+local kept = false
+local yaml = checkrun_nvim.serve_schemas("yaml", {
+  on_init = function()
+    kept = true
+  end,
+}, copies)
+local notified
+for _, callback in ipairs(yaml.on_init) do
+  callback({
+    notify = function(_, method)
+      notified = method
+    end,
+  })
+end
+assert_eq("the YAML server is told to ask", "yaml/registerContentRequest", notified)
+assert_eq("an on_init of the caller stays", true, kept)
+assert_eq("the YAML server gets no option of the JSON server", nil, yaml.init_options)
+
+local json = checkrun_nvim.serve_schemas("json", { init_options = { provideFormatter = true } }, copies)
+assert_eq("the JSON server asks for all but files", "file", table.concat(json.init_options.handledSchemaProtocols, " "))
+assert_eq("other options stay", true, json.init_options.provideFormatter)
+assert_eq("the JSON server needs no message", nil, json.on_init)
+
+local answers = ask(
+  json,
+  "https://example.invalid/a.json",
+  { "https://example.invalid/a.json#/definitions/x" },
+  "https://example.invalid/b.json",
+  "https://example.invalid/gone.json",
+  "https://unknown.invalid/c.json",
+  "vscode://schemas/settings"
+)
+assert_eq("a known schema is the local copy", '{"title": "local"}\n', answers[1].text)
+assert_eq("also in a list and with a fragment", '{"title": "local"}\n', answers[2].text)
+assert_eq("another one is downloaded", "downloaded\n", answers[3].text)
+assert_eq("also one whose copy is gone", "downloaded\n", answers[4].text)
+assert_eq("a failed download is an error", nil, answers[5].text)
+assert_eq("with the reason", "curl: (6) no such host", answers[5].err.message)
+assert_eq("and a code that Neovim accepts", "InternalError", vim.lsp.protocol.ErrorCodes[answers[5].err.code])
+assert_eq("an address without a server is an error", "unknown address", answers[6].err.message)
+ask(yaml, "https://example.invalid/a.json")
+assert_eq("one start serves all requests and servers", 1, #vim.fn.readfile(copies_log))
+local curls = table.concat(vim.fn.readfile(curl_log), "\n")
+assert_eq("no local copy is downloaded", nil, curls:find("a.json", 1, true))
+assert_eq("curl is not asked for other addresses", nil, curls:find("vscode:", 1, true))
+
+local large = ask(json, "https://example.invalid/large.json")[1]
+assert_eq("a schema that would fill the memory is refused", "the schema is too large", large.err.message)
+
+local many = {}
+for index = 1, 30 do
+  many[index] = "https://example.invalid/many" .. index
+end
+for index, answer in ipairs(ask(json, unpack(many))) do
+  assert_eq("each of many downloads gets its answer", many[index] .. "\n", answer.text)
+end
+local parallel = 0
+for _, count in ipairs(vim.fn.readfile(vim.fs.dirname(curl_log) .. "/parallel.log")) do
+  parallel = math.max(parallel, tonumber(count))
+end
+assert(parallel > 1 and parallel <= 8, "eight downloads at once, not " .. parallel)
+
+local told
+vim.notify_once = function(message)
+  told = message
+end
+local broken = checkrun_nvim.serve_schemas("json", {}, { command = { "/no/such/command" } })
+assert_eq("without the table, it downloads", "downloaded\n", ask(broken, "https://example.invalid/b.json")[1].text)
+vim.wait(1000, function()
+  return told ~= nil
+end)
+assert_eq("and says so", "Checkrun: no local schemas, using the network", told)
+
+-- A policy script that hangs must not keep the servers silent.
+local system = vim.system
+local limit
+vim.system = function(_, options, done)
+  limit = options.timeout
+  done({ code = 124, stdout = "" })
+  vim.system = system
+end
+local hanging = checkrun_nvim.serve_schemas("json", {}, { command = { "hang" } })
+assert_eq("a script that was stopped", "downloaded\n", ask(hanging, "https://example.invalid/b.json")[1].text)
+assert_eq("and had ten seconds", 10000, limit)
+
+local path = vim.env.PATH
+vim.env.PATH = "/no/such/folder"
+assert_eq("without curl, the server works alone", nil, next(checkrun_nvim.serve_schemas("json", {}, copies)))
+vim.env.PATH = path
+
 print("checkrun nvim adapter lua checks passed")
 LUA
 
@@ -298,6 +439,10 @@ output=$(
     CHECKRUN_EDITOR_METADATA="$editor_metadata" \
     CHECKRUN_INVALID_EDITOR_METADATA="$invalid_editor_metadata" \
     CHECKRUN_DEPENDENCY_ROOT="$dependency_root" \
+    CHECKRUN_COPIES_CMD="$copies_cmd" \
+    CHECKRUN_COPIES_LOG="$td/copies.log" \
+    CHECKRUN_CURL_LOG="$curl_log" \
+    PATH="$td/bin:$PATH" \
     nvim --headless --clean -n -u NONE -i NONE -l "$lua_test" 2>&1
 )
 rc=$?
