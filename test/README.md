@@ -51,6 +51,8 @@ timing- and signal-sensitive `autolint-cancellation-test`,
 - `nvim-test` covers the optional Neovim Lua adapter, including host
   materialization of checked editor metadata, dependency URLs, HOME paths, and
   TOML regex keys.
+- `linter-failure-test` covers that a linter that crashes, is killed, or cannot
+  read its config never looks like a clean file, in text and in JSON.
 - `linter-probes-test` unit-tests linter adapter probing with mock tools:
   the shellcheckrc fallback translator and the PHP binary probe.
 

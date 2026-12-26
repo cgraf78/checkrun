@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154
+# shellcheck disable=SC2016,SC2154  # jq programs in single quotes; caller's flags
 # Programming-language lint adapters.
 #
 # Adapter helpers read the current invocation's dynamically scoped `fix`/`json`
@@ -180,9 +180,9 @@ _lint_clang_tidy() {
     if [ -n "$out" ]; then
       _clang_tidy_json_diagnostics "$file" "$out"
       parsed=$?
-      if [ "$parsed" -ne 0 ] && [ "$tool_rc" -ne 0 ]; then
-        _emit_synth_error "$file" "$out" "clang-tidy"
-      fi
+    fi
+    if [ "$parsed" -ne 0 ] && [ "$tool_rc" -ne 0 ]; then
+      _emit_synth_error "$file" "${out:-"clang-tidy failed with exit $tool_rc"}" "clang-tidy"
     fi
     [ "$tool_rc" -ne 0 ] && rc=$tool_rc
     if [ "$rc" -eq 0 ] && [ "$parsed" -eq 0 ]; then
@@ -200,7 +200,7 @@ _lint_clang_tidy() {
 }
 
 _lint_ruff() {
-  local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" rc=0 out tool_rc
+  local file="$1" dir="$2" config_source="${3:-}" config_path="${4:-}" rc=0
   local args=()
 
   command -v ruff &>/dev/null || return 0
@@ -211,23 +211,19 @@ _lint_ruff() {
   [ "$config_source" = "fallback" ] && [ -n "$config_path" ] && args=(--config "$config_path")
 
   if [ "$json" -eq 1 ]; then
-    out=$(_checkrun_ruff "$file" check --output-format=json-lines ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        select(.code) | {
-          path: $path,
-          line: .location.row,
-          col: .location.column,
-          end_line: .end_location.row,
-          end_col: .end_location.column,
-          severity: sev(.severity),
-          code: .code,
-          message: .message,
-          source: "ruff"
-        }'
-    fi
-    [ "$tool_rc" -ne 0 ] && rc=$tool_rc
+    _lint_json_command ruff "$file" '
+      select(.code) | {
+        path: $path,
+        line: .location.row,
+        col: .location.column,
+        end_line: .end_location.row,
+        end_col: .end_location.column,
+        severity: sev(.severity),
+        code: .code,
+        message: .message,
+        source: "ruff"
+      }' \
+      _checkrun_ruff "$file" check --output-format=json-lines ${args[@]+"${args[@]}"} "$file" || rc=$?
   elif [ "$fix" -eq 1 ]; then
     _checkrun_ruff "$file" check --fix ${args[@]+"${args[@]}"} "$file" || rc=$?
   else
@@ -252,7 +248,7 @@ _lint_ruff_clean_batch() {
 _lint_selene() {
   # Positional contract from _lint_dispatch: $1 file, $2 dir, $3 config_source,
   # $4 config_path. selene takes one --config regardless of source.
-  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" rc=0 out tool_rc
+  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" rc=0
   local args=()
 
   command -v selene &>/dev/null || return 0
@@ -260,25 +256,21 @@ _lint_selene() {
   [ -n "$config_path" ] && args=(--config "$config_path")
 
   if [ "$json" -eq 1 ]; then
-    out=$(selene --display-style=json2 ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      # selene emits Diagnostic and Summary records; keep diagnostics and shift
-      # its 0-based span coordinates to the unified 1-based schema.
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        select(.type == "Diagnostic" or (.type == null and .primary_label)) | {
-          path: $path,
-          line: (.primary_label.span.start_line + 1),
-          col: (.primary_label.span.start_column + 1),
-          end_line: (.primary_label.span.end_line + 1),
-          end_col: (.primary_label.span.end_column + 1),
-          severity: sev(.severity),
-          code: .code,
-          message: .message,
-          source: "selene"
-        }'
-    fi
-    [ "$tool_rc" -ne 0 ] && rc=$tool_rc
+    # selene emits Diagnostic and Summary records; keep diagnostics and shift
+    # its 0-based span coordinates to the unified 1-based schema.
+    _lint_json_command selene "$file" '
+      select(.type == "Diagnostic" or (.type == null and .primary_label)) | {
+        path: $path,
+        line: (.primary_label.span.start_line + 1),
+        col: (.primary_label.span.start_column + 1),
+        end_line: (.primary_label.span.end_line + 1),
+        end_col: (.primary_label.span.end_column + 1),
+        severity: sev(.severity),
+        code: .code,
+        message: .message,
+        source: "selene"
+      }' \
+      selene --display-style=json2 ${args[@]+"${args[@]}"} "$file" || rc=$?
   else
     selene ${args[@]+"${args[@]}"} "$file" || rc=$?
   fi
@@ -299,29 +291,25 @@ _lint_selene_clean_batch() {
 _lint_statix() {
   # Positional contract from _lint_dispatch: $1 file, $2 dir, $3 config_source,
   # $4 config_path. statix auto-discovers .statix.toml upward from the file.
-  local file="$1" _dir="$2" _config_source="$3" _config_path="${4:-}" rc=0 out tool_rc
+  local file="$1" _dir="$2" _config_source="$3" _config_path="${4:-}" rc=0
   command -v statix &>/dev/null || return 0
 
   if [ "$json" -eq 1 ]; then
-    out=$(statix check --format json "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      # statix JSON is [{file, report: [{diagnostics: [{at: {from/to: {line, column}},
-      # message, severity, code}]}]}]. Severity is title-cased ("Warn", "Error").
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        .[]? | .report[]? | .diagnostics[]? | {
-          path: $path,
-          line: .at.from.line,
-          col: .at.from.column,
-          end_line: .at.to.line,
-          end_col: .at.to.column,
-          severity: sev(.severity),
-          code: (.code | tostring),
-          message: .message,
-          source: "statix"
-        }'
-    fi
-    [ "$tool_rc" -ne 0 ] && rc=$tool_rc
+    # statix JSON is [{file, report: [{diagnostics: [{at: {from/to: {line, column}},
+    # message, severity, code}]}]}]. Severity is title-cased ("Warn", "Error").
+    _lint_json_command statix "$file" '
+      .[]? | .report[]? | .diagnostics[]? | {
+        path: $path,
+        line: .at.from.line,
+        col: .at.from.column,
+        end_line: .at.to.line,
+        end_col: .at.to.column,
+        severity: sev(.severity),
+        code: (.code | tostring),
+        message: .message,
+        source: "statix"
+      }' \
+      statix check --format json "$file" || rc=$?
   elif [ "$fix" -eq 1 ]; then
     statix fix "$file" || rc=$?
   else
@@ -334,29 +322,25 @@ _lint_statix() {
 _lint_buf() {
   # Positional contract from _lint_dispatch: $1 file, $2 dir, $3 config_source,
   # $4 config_path. buf auto-discovers buf.yaml from the file's directory tree.
-  local file="$1" _dir="$2" _config_source="$3" _config_path="${4:-}" rc=0 out tool_rc
+  local file="$1" _dir="$2" _config_source="$3" _config_path="${4:-}" rc=0
   command -v buf &>/dev/null || return 0
 
   if [ "$json" -eq 1 ]; then
-    out=$(buf lint --error-format=json "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      # buf lint emits one JSON object per line; each has path, start_line,
-      # start_column, end_line, end_column, type (rule id), message.
-      printf '%s' "$out" | jq -c --arg path "$file" '
-        select(.path? and .message?) | {
-          path: $path,
-          line: (.start_line // 1),
-          col: (.start_column // 1),
-          end_line: .end_line,
-          end_col: .end_column,
-          severity: "warning",
-          code: .type,
-          message: .message,
-          source: "buf"
-        }'
-    fi
-    [ "$tool_rc" -ne 0 ] && rc=$tool_rc
+    # buf lint emits one JSON object per line; each has path, start_line,
+    # start_column, end_line, end_column, type (rule id), message.
+    _lint_json_command buf "$file" '
+      select(.path? and .message?) | {
+        path: $path,
+        line: (.start_line // 1),
+        col: (.start_column // 1),
+        end_line: .end_line,
+        end_col: .end_column,
+        severity: "warning",
+        code: .type,
+        message: .message,
+        source: "buf"
+      }' \
+      buf lint --error-format=json "$file" || rc=$?
   else
     buf lint "$file" || rc=$?
   fi

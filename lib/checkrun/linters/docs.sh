@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154
+# shellcheck disable=SC2016,SC2154  # jq programs in single quotes; caller's flags
 # Documentation and prose lint adapters.
 #
 # Adapter helpers read the current invocation's dynamically scoped `fix`/`json`
@@ -38,14 +38,14 @@ _lint_typos() {
   _typos_config "$config_source" "$config_path"
 
   if [ "$json" -eq 1 ]; then
-    local out err_file msg status
+    local out err_file msg status records=""
     # Keep stderr out of the JSON stream, but hold it so a tool failure can
     # still explain itself below. A missing scratch file only loses that text.
     err_file=$(_checkrun_tempfile 2>/dev/null) || err_file=""
     out=$(typos --format json ${args[@]+"${args[@]}"} "$file" 2>"${err_file:-/dev/null}")
     tool_rc=$?
     if [ -n "$out" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" '
+      records=$(printf '%s' "$out" | jq -c --arg path "$file" '
         select(.type == "typo" or .typo) | {
           path: $path,
           line: (.line_num // .line_number // .line // 1),
@@ -64,11 +64,12 @@ _lint_typos() {
             end
           ),
           source: "typos"
-        }'
+        }')
+      [ -z "$records" ] || printf '%s\n' "$records"
     fi
     _typos_status "$tool_rc"
     status=$?
-    if [ "$status" -eq 2 ]; then
+    if [ "$status" -eq 2 ] || { [ "$status" -ne 0 ] && [ -z "$records" ]; }; then
       # A tool failure has no typo records, so JSON consumers would otherwise
       # see rc 2 with no diagnostic. Prefer typos' own structured error record
       # (per-file I/O errors); config and usage errors only reach stderr.
@@ -102,7 +103,7 @@ _lint_typos_clean_batch() {
 _lint_rumdl() {
   # Positional contract from _lint_dispatch: $1 file, $2 dir, $3 config_source,
   # $4 config_path. rumdl uses one --config regardless of source.
-  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" rc=0 out tool_rc
+  local file="$1" _dir="$2" _config_source="$3" config_path="${4:-}" rc=0
   local args=()
 
   command -v rumdl &>/dev/null || return 0
@@ -112,21 +113,17 @@ _lint_rumdl() {
   [ -n "$config_path" ] && args=(--config "$config_path")
 
   if [ "$json" -eq 1 ]; then
-    out=$(rumdl check --output json ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        .[]? | {
-          path: $path,
-          line: .line,
-          col: .column,
-          severity: sev(.severity),
-          code: .rule,
-          message: .message,
-          source: "rumdl"
-        }'
-    fi
-    [ "$tool_rc" -ne 0 ] && rc=$tool_rc
+    _lint_json_command rumdl "$file" '
+      .[]? | {
+        path: $path,
+        line: .line,
+        col: .column,
+        severity: sev(.severity),
+        code: .rule,
+        message: .message,
+        source: "rumdl"
+      }' \
+      rumdl check --output json ${args[@]+"${args[@]}"} "$file" || rc=$?
   elif [ "$fix" -eq 1 ]; then
     rumdl check --fix ${args[@]+"${args[@]}"} "$file" || rc=$?
   else

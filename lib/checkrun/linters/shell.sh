@@ -1,5 +1,5 @@
 # shellcheck shell=bash
-# shellcheck disable=SC2154
+# shellcheck disable=SC2016,SC2154  # jq programs in single quotes; caller's flags
 # Shell-family lint adapters.
 #
 # Adapter helpers read the current invocation's dynamically scoped `json` flag.
@@ -90,24 +90,20 @@ _lint_sh() {
     fi
   fi
   if [ "$json" -eq 1 ]; then
-    local out tool_rc
-    out=$(_checkrun_in_root "$file" shellcheck -f json1 ${args[@]+"${args[@]}"} "$file" 2>/dev/null)
-    tool_rc=$?
-    if [ -n "$out" ]; then
-      printf '%s' "$out" | jq -c --arg path "$file" "$_JQ_SEVLIB"'
-        .comments[]? | {
-          path: $path,
-          line: .line,
-          col: .column,
-          end_line: .endLine,
-          end_col: .endColumn,
-          severity: sev(.level),
-          code: ("SC" + (.code|tostring)),
-          message: .message,
-          source: "shellcheck"
-        }'
-    fi
-    return "$tool_rc"
+    _lint_json_command shellcheck "$file" '
+      .comments[]? | {
+        path: $path,
+        line: .line,
+        col: .column,
+        end_line: .endLine,
+        end_col: .endColumn,
+        severity: sev(.level),
+        code: ("SC" + (.code|tostring)),
+        message: .message,
+        source: "shellcheck"
+      }' \
+      _checkrun_in_root "$file" shellcheck -f json1 ${args[@]+"${args[@]}"} "$file"
+    return
   fi
   _checkrun_in_root "$file" shellcheck ${args[@]+"${args[@]}"} "$file"
 }
