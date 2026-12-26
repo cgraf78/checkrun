@@ -281,8 +281,24 @@ def _schema_walk(document: Any, url: str) -> list[tuple[dict[str, Any], str]]:
     return walked
 
 
-def _remote_refs(document: Any, url: str) -> list[str]:
+def _remote_refs(
+    document: Any, canonical_url: str, retrieval_url: str | None = None
+) -> list[tuple[str, str | None]]:
     """Return the external documents `document` references, without fragments.
+
+    Each entry is the reference resolved against its resolution base (the
+    identity validation will look up, so the one vendoring keys on) plus,
+    when it differs, a fetch fallback: the same plain relative reference
+    resolved against the document's retrieval URL. A payload fetched from a
+    source repository can reference a sibling document its canonical `$id`
+    host has not published yet (SchemaStore added
+    `partial-poetry-dynamic-versioning.json` to its repo and to
+    `pyproject.json` before `json.schemastore.org` served it), and the
+    sibling beside the source is that same document. The fallback is only
+    offered for a plain relative reference from the document's root base:
+    under a nested `$id`, or with an absolute-path or `..` reference, the
+    retrieval-relative resolution would name a different document than the
+    canonical one, so no substitute is guessed.
 
     References to the document's own URL or any id inside it resolve within
     the document (SchemaStore's root `$id` even differs from its fetch URL),
@@ -290,23 +306,41 @@ def _remote_refs(document: Any, url: str) -> list[str]:
     fetched.
     """
 
+    if retrieval_url is None:
+        retrieval_url = canonical_url
     _referencing_jsonschema, meta_schemas = _referencing()
-    walked = _schema_walk(document, url)
-    own = {urllib.parse.urldefrag(url).url} | {
-        urllib.parse.urldefrag(base).url for _contents, base in walked
-    }
-    found: list[str] = []
+    walked = _schema_walk(document, canonical_url)
+    root_base = walked[0][1] if walked else canonical_url
+    own = {
+        urllib.parse.urldefrag(canonical_url).url,
+        urllib.parse.urldefrag(retrieval_url).url,
+    } | {urllib.parse.urldefrag(base).url for _contents, base in walked}
+    found: list[tuple[str, str | None]] = []
     for contents, base in walked:
         ref = contents.get("$ref")
         if not isinstance(ref, str) or ref.startswith("#"):
             continue
         target = urllib.parse.urldefrag(urllib.parse.urljoin(base, ref)).url
-        if not target or target in own or target in found:
+        if not target or target in own or target in [known for known, _ in found]:
             continue
         try:
             meta_schemas.contents(target)
         except LookupError:
-            found.append(target)
+            fallback = None
+            parsed_ref = urllib.parse.urlsplit(ref)
+            if (
+                base == root_base
+                and not parsed_ref.scheme
+                and not parsed_ref.netloc
+                and not parsed_ref.path.startswith("/")
+                and ".." not in parsed_ref.path.split("/")
+            ):
+                candidate = urllib.parse.urldefrag(
+                    urllib.parse.urljoin(retrieval_url, ref)
+                ).url
+                if candidate != target:
+                    fallback = candidate
+            found.append((target, fallback))
     return found
 
 
@@ -373,11 +407,17 @@ def _vendor_refs(
     results: list[Result] = []
     if not _mentions_ref(schema):
         return results
-    queue: list[tuple[Any, str]] = [(schema, candidate.source)]
+    # Each queued document carries its canonical identity and its retrieval
+    # counterpart separately: nested references vendor under the canonical
+    # URL validation resolves, while their fetch fallback resolves beside
+    # where the parent was (or could have been) retrieved from.
+    queue: list[tuple[Any, str, str]] = [(schema, candidate.source, candidate.source)]
     while queue:
-        document, url = queue.pop(0)
-        for target in _remote_refs(document, url):
-            _check_ref_scheme(url, target)
+        document, canonical_url, retrieval_url = queue.pop(0)
+        for target, fallback in _remote_refs(document, canonical_url, retrieval_url):
+            _check_ref_scheme(retrieval_url, target)
+            if fallback is not None:
+                _check_ref_scheme(retrieval_url, fallback)
             path = schema_policy._vendored_ref_path(candidate.destination, target)
             label = f"{candidate.name} ref"
             if path is None:
@@ -387,22 +427,71 @@ def _vendor_refs(
             seen.add(path)
             if len(seen) > MAX_VENDORED_REFS:
                 raise RefreshError(f"more than {MAX_VENDORED_REFS} referenced documents")
+            fetched_from = target
+            canonical_error = ""
             try:
-                referenced = _decode_schema(_read_url(target, timeout=timeout))
+                payload = _read_url(target, timeout=timeout)
             except RefreshError as exc:
-                raise RefreshError(f"$ref {target}: {exc}") from exc
+                if fallback is None:
+                    raise RefreshError(f"$ref {target}: {exc}") from exc
+                canonical_error = str(exc)
+                try:
+                    payload = _read_url(fallback, timeout=timeout)
+                except RefreshError as fallback_exc:
+                    raise RefreshError(
+                        f"$ref {target}: {exc} "
+                        f"(source-relative {fallback}: {fallback_exc})"
+                    ) from fallback_exc
+                fetched_from = fallback
+            # Only a fetch failure falls back: a canonical document that
+            # arrives but does not decode is corruption to report, not a
+            # lagging host to substitute around.
+            referenced = _decode_schema(payload)
+            if fetched_from != target and isinstance(referenced, dict):
+                referencing_jsonschema, _meta = _referencing()
+                spec = _specification(referenced, referencing_jsonschema.DRAFT7)
+                declared_id = spec.id_of(referenced)
+                if isinstance(declared_id, str) and declared_id:
+                    resolved_id = urllib.parse.urldefrag(
+                        urllib.parse.urljoin(target, declared_id)
+                    ).url
+                    if resolved_id != target:
+                        raise RefreshError(
+                            f"$ref {target}: source-relative {fallback} declares "
+                            f"id {resolved_id}, not the referenced document"
+                        )
+            # Name the fallback in the result: the canonical host lagging its
+            # source repo is exactly the drift a refresh log should show, not
+            # a silent substitution.
+            note = (
+                f"fetched source-relative {fallback} after {target} "
+                f"failed: {canonical_error}"
+                if fetched_from != target
+                else ""
+            )
             content = _encoded(referenced)
             existing = _read_existing(path)
             if existing == content:
-                results.append(Result("current", label, path, target))
+                results.append(Result("current", label, path, target, note))
             elif check:
                 message = "would update" if existing is not None else "would create"
-                results.append(Result("changed", label, path, target, message))
+                results.append(
+                    Result(
+                        "changed",
+                        label,
+                        path,
+                        target,
+                        f"{message}; {note}" if note else message,
+                    )
+                )
             else:
                 _write_atomic(path, content)
                 status = "updated" if existing is not None else "created"
-                results.append(Result(status, label, path, target))
-            queue.append((referenced, target))
+                results.append(Result(status, label, path, target, note))
+            # Remember the source-relative counterpart even when the
+            # canonical fetch succeeded, so this document's own unpublished
+            # siblings still get their fallback.
+            queue.append((referenced, target, fallback or target))
     return results
 
 
