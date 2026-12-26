@@ -1481,8 +1481,25 @@ EOF
     $'local x = 1\nreturn x\nlocal x = 1\nreturn x' \
     "$(cat "$_last_real/before.lua" "$_last_real/z after.lua")"
 
-  # Someone saves the file while StyLua runs and removes a `return`. That is no
-  # loss, so the new text must stay.
+  # Every kind of settings, because the check must format exactly as StyLua did.
+  for _name in stylua.toml .stylua.toml .editorconfig nested; do
+    _last_set=$(_tmpdir)
+    mkdir "$_last_set/.git" "$_last_set/sub"
+    case "$_name" in
+      .editorconfig) printf 'root = true\n[two.lua]\nindent_style = space\nindent_size = 7\n' >"$_last_set/$_name" ;;
+      nested) printf 'indent_type = "Spaces"\nindent_width = 7\n' >"$_last_set/sub/stylua.toml" ;;
+      *) printf 'indent_type = "Spaces"\nindent_width = 7\n' >"$_last_set/$_name" ;;
+    esac
+    printf 'if  x then\ny()\nend\nreturn x\n' >"$_last_set/sub/one.lua"
+    { cat "$_last_set/sub/one.lua" && echo 'return 7'; } >"$_last_set/sub/two.lua"
+    cp "$_last_set/sub/two.lua" "$_last_set/want"
+    "$AUTOFORMAT" "$_last_set/sub/two.lua" "$_last_set/sub/one.lua" 2>/dev/null
+    _assert_eq "lua last statements: a file with settings in $_name stays as it is" \
+      "$(cat "$_last_set/want")" "$(cat "$_last_set/sub/two.lua")"
+  done
+
+  # Someone saves the file while StyLua runs. The new text must stay, whatever the
+  # old one was.
   _last_bin=$(_mock_bin)
   cat >"$_last_bin/stylua" <<EOF
 #!/usr/bin/env bash
@@ -1490,10 +1507,15 @@ EOF
 exec "$(command -v stylua)" "\$@"
 EOF
   chmod +x "$_last_bin/stylua"
-  printf 'local  x = 1\nreturn x\n' >"$_last/saved.lua"
-  output=$(PATH="$_last_bin:$PATH" "$AUTOFORMAT" "$_last/saved.lua" 2>&1)
-  _assert_eq "lua last statements: a file saved in the meantime keeps its new text" \
-    "local y = 2" "$(cat "$_last/saved.lua")$output"
+  for _text in 'local  x = 1\nreturn x\n' 'local  x = 1\nreturn x\nreturn 7\n' \
+    'local function f() return 1 return 2 end\nreturn f\n'; do
+    # The texts are formats.
+    # shellcheck disable=SC2059
+    printf "$_text" >"$_last/saved.lua"
+    output=$(PATH="$_last_bin:$PATH" "$AUTOFORMAT" "$_last/saved.lua" 2>&1)
+    _assert_eq "lua last statements: a file saved in the meantime keeps its new text ($_text)" \
+      "local y = 2" "$(cat "$_last/saved.lua")$output"
+  done
 else
   _skip "lua last statements (stylua not installed)"
 fi

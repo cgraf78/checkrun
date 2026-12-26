@@ -305,14 +305,10 @@ _read_text() {
   printf -v "$1" '%s' "$content"
 }
 
-# Store in variable $1 how many bytes the words that begin a last statement take
-# up in text $2.
-_last_words_into() {
-  local LC_ALL=C rest="$2"
-  rest=${rest//return/}
-  rest=${rest//break/}
-  rest=${rest//continue/}
-  printf -v "$1" '%s' "$((${#2} - ${#rest}))"
+# Count the words that begin a last statement. Replacing them in a variable takes
+# many times longer than StyLua when the text is large.
+_count_last_words() {
+  LC_ALL=C grep -oE 'return|break|continue' | wc -l
 }
 
 # Run COMMAND... -- FILE... without the `--`, where COMMAND is StyLua, and put a
@@ -321,9 +317,10 @@ _last_words_into() {
 # second one and reports success, also with `--verify`:
 # https://github.com/Kampfkarren/full-moon/issues/298
 # No formatter removes such a word, not even from a comment, so fewer of them are
-# the sign. This fails when it put a file back.
+# the sign. This fails when it put a file back. It does not see the loss in a file
+# with a NUL byte.
 _keep_last_statements() {
-  local command=() texts=() file text before after i=0 rc
+  local command=() texts=() file text lost i=0 rc
   while [ "$1" != -- ]; do
     command+=("$1")
     shift
@@ -337,17 +334,21 @@ _keep_last_statements() {
   rc=$?
   for file in "$@"; do
     _read_text text "$file"
-    if [ "$text" != "${texts[i]}" ]; then
-      _last_words_into before "${texts[i]}"
-      _last_words_into after "$text"
-      # Someone else may have saved the file in the meantime. StyLua refuses three
-      # last statements, so one more tells whether the old text had two.
-      if [ "$after" -lt "$before" ] &&
-        ! printf '%s\nreturn\n' "${texts[i]}" | stylua - >/dev/null 2>&1; then
-        # Written in place, which keeps mode and links.
-        printf '%s' "${texts[i]}" >"$file"
-        echo "autoformat: $file: not formatted: StyLua would delete the statement after the last \`return\` or \`break\`" >&2
+    if [ "$text" != "${texts[i]}" ] &&
+      [ "$(_count_last_words <"$file")" -lt "$(printf '%s' "${texts[i]}" | _count_last_words)" ]; then
+      # Someone else may have saved the file in the meantime. It is StyLua's work
+      # only if it is what StyLua makes of the old text. The dot keeps newlines at
+      # the end.
+      lost=$(printf '%s' "${texts[i]}" | "${command[@]}" --stdin-filepath "$file" - 2>/dev/null && echo .)
+      _read_text text "$file"
+      if [ "$text." = "$lost" ]; then
         rc=1
+        # Written in place, which keeps mode and links.
+        if printf '%s' "${texts[i]}" >"$file"; then
+          echo "autoformat: $file: not formatted: StyLua would delete the statement after the last \`return\` or \`break\`" >&2
+        else
+          echo "autoformat: $file: StyLua deleted the statement after the last \`return\` or \`break\`, and the old text cannot be written back" >&2
+        fi
       fi
     fi
     i=$((i + 1))
