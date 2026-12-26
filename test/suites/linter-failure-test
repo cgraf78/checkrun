@@ -30,12 +30,14 @@ _command() {
   chmod +x "$1/$2"
 }
 
-# Run lint with folder $1 first on PATH; sets `out` and `rc`.
+# Run lint with folder $1 first on PATH; sets `out` and `rc`. Which other tools
+# this system lacks does not matter here.
 _lint() {
   local first="$1"
   shift
   rc=0
   out=$(PATH="$first:$root/quiet:$PATH" "$CHECKRUN_REPO_ROOT/bin/autolint" "$@" 2>&1 </dev/null) || rc=$?
+  out=$(sed '/^checkrun: not found, so not run: /d' <<<"$out")
 }
 
 # Adapter, its command, the source in its records, and a file that it checks.
@@ -84,6 +86,8 @@ case ${1:-} in --version | -v) exit 0 ;; esac
 kill -9 $$
 TOOL
 done <<<"$adapters"
+# checkrun lints nothing without yq, which some systems do not have.
+_command "$root/quiet" yq </dev/null
 printf '#!/bin/bash\necho hi\n' >"$root/files/a.sh"
 : >"$root/files/compile_flags.txt"
 : >"$root/files/.clang-tidy"
@@ -103,7 +107,7 @@ _failure() {
   _lint "$root/$kind/$adapter" --json "$file"
   [ "$rc" -eq 0 ] || json=yes
   printf 'text=%s json=%s message=%s\n' "$text" "$json" \
-    "$(jq -r --arg source "${source/./ }" 'select(.source == $source) | .message' <<<"$out" 2>&1 | tr '\n' ' ')"
+    "$(jq -r --arg source "${source/./ }" 'select(.source == $source) | .message' <<<"$out" 2>/dev/null | tr '\n' ' ')"
 }
 
 n=0
