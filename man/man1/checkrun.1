@@ -43,8 +43,9 @@ Exit successfully when an invocation capability is supported and with status
 capability reports support for NUL-delimited standard-input transport.
 .TP
 .B editor-metadata --json
-Print a deterministic, versioned editor projection containing capabilities and
-portable LSP schema configuration. Home-relative values retain the
+Print a deterministic, versioned editor projection containing capabilities,
+portable LSP schema configuration and the config file that each policy falls back
+to. Home-relative values retain the
 .B $HOME
 placeholder, and dependency schema assets use
 .BR shdeps: dependency / asset
