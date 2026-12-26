@@ -307,7 +307,9 @@ public interfaces it demonstrates.
   host. Callers pass their checked metadata path and an optional dependency
   resolver callback, keeping path and URI semantics in Checkrun without making
   Checkrun depend on a particular dependency manager.
-- `lib/checkrun/schemas/schema-lint.py` validates files through that policy.
+- `lib/checkrun/schemas/schema-lint.py` validates files through that policy. It
+  reads YAML by the 1.1 rules of PyYAML, and Compose files as Docker Compose does:
+  `restart: no` is text there.
 - `lib/checkrun/schemas/schema_refresh.py` refreshes pinned public schema
   payloads from association `source` URLs. It is exposed as
   `checkrun schema refresh` so host repos can run the same updater directly or
