@@ -29,8 +29,19 @@ COMPOSE_SCHEMA_ID = "compose_spec.json"
 UV_STATUS_OFFSET = 100
 
 # The first download, about 1 MB. Later runs need no network. Edit hooks allow a
-# whole lint about 20 seconds.
+# whole lint about 20 seconds, so that is the default bound on the download. A
+# caller that is not an edit hook -- a test suite or commit gate validating many
+# files on a cold cache under parallel load -- may raise it with
+# CHECKRUN_SCHEMA_LINT_UV_FETCH_TIMEOUT_SECONDS; the bound covers the whole
+# rerun, validation included, not just the download.
 UV_FETCH_TIMEOUT_SECONDS = 15
+
+# Grace for one last try from the cache after the download fails or times out.
+# Parallel cold-cache runs race for the same download: the loser can spend its
+# whole bound waiting on the winner, by which time the cache is filled and an
+# offline run succeeds at once. The grace stays short so the rescue cannot
+# stretch an edit hook far past its bound.
+UV_CACHE_RETRY_TIMEOUT_SECONDS = 5
 
 
 class CheckError(Exception):
@@ -119,6 +130,26 @@ def _ensure_optional_deps() -> None:
     raise SystemExit(_run_with_uv(uv, missing))
 
 
+def _uv_fetch_timeout_seconds() -> float:
+    """Return the bound on the uv download, from the caller or the default.
+
+    Anything but a positive finite number falls back to the default, so a
+    typo in the environment can neither hang an edit hook nor remove the
+    bound that keeps it responsive.
+    """
+
+    raw = os.environ.get("CHECKRUN_SCHEMA_LINT_UV_FETCH_TIMEOUT_SECONDS")
+    if raw is None:
+        return float(UV_FETCH_TIMEOUT_SECONDS)
+    try:
+        timeout = float(raw)
+    except ValueError:
+        return float(UV_FETCH_TIMEOUT_SECONDS)
+    if not 0 < timeout < float("inf"):
+        return float(UV_FETCH_TIMEOUT_SECONDS)
+    return timeout
+
+
 def _run_with_uv(uv: str, missing: list[str]) -> int:
     """Run this script again with its dependencies from uv; return its status.
 
@@ -127,13 +158,23 @@ def _run_with_uv(uv: str, missing: list[str]) -> int:
 
     The cache comes first. Without --offline uv asks the package index again
     after a few minutes, and an edit hook would wait for the network each time.
+    When the download fails or times out, the cache gets one last try: a
+    parallel run may have filled it while this one waited. That rescue keeps
+    the download's failure as the reported reason when it fails too, since
+    "not in the cache" explains nothing the download failure does not.
     """
 
     env = os.environ.copy()
     # "1", set by a caller, only means: do not use uv.
     env["CHECKRUN_SCHEMA_LINT_UV_BOOTSTRAP"] = "uv"
-    for network, timeout in (["--offline"], None), ([], UV_FETCH_TIMEOUT_SECONDS):
-        command = [uv, "run", "--quiet", "--no-project", *network]
+    fetch_timeout = _uv_fetch_timeout_seconds()
+    attempts: list[tuple[bool, float | None]] = [(True, None), (False, fetch_timeout)]
+    reason = ""
+    while attempts:
+        offline, timeout = attempts.pop(0)
+        command = [uv, "run", "--quiet", "--no-project"]
+        if offline:
+            command.append("--offline")
         for package in ("jsonschema", "PyYAML", "tomli"):
             command += ["--with", package]
         command += ["python", str(Path(__file__).resolve()), *sys.argv[1:]]
@@ -142,13 +183,19 @@ def _run_with_uv(uv: str, missing: list[str]) -> int:
                 command, env=env, stderr=subprocess.PIPE, timeout=timeout, check=False
             )
         except subprocess.TimeoutExpired:
-            reason = f"no answer in {timeout} seconds"
-            break
-        status = result.returncode - UV_STATUS_OFFSET
-        if status in (0, 1, 2):
-            sys.stderr.buffer.write(result.stderr)
-            return status
-        reason = result.stderr.decode("utf-8", "replace").strip()
+            failure = f"no answer in {timeout:g} seconds"
+        else:
+            status = result.returncode - UV_STATUS_OFFSET
+            if status in (0, 1, 2):
+                sys.stderr.buffer.write(result.stderr)
+                return status
+            failure = result.stderr.decode("utf-8", "replace").strip()
+        if offline:
+            # A cache-only try failing is expected on a cold cache;
+            # only the download's failure is worth reporting or rescuing.
+            continue
+        reason = failure
+        attempts.append((True, min(fetch_timeout, UV_CACHE_RETRY_TIMEOUT_SECONDS)))
 
     raise CheckError(
         f"uv could not provide {', '.join(missing)}, so the check could not run: {reason}"

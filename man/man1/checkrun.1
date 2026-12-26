@@ -180,6 +180,15 @@ on a host that ships a schema association policy.
 A missing policy then exits 2 instead of meaning no associations, and
 schema validation that cannot run because its dependencies are unavailable
 exits 2 instead of being skipped.
+.TP
+.B CHECKRUN_SCHEMA_LINT_UV_FETCH_TIMEOUT_SECONDS
+Bound, in seconds, on downloading the schema validator's dependencies
+through
+.BR uv (1)
+when they are neither installed nor in its cache.
+The default is 15, which keeps an edit hook responsive;
+a test suite or commit gate may raise it.
+Anything but a positive number keeps the default.
 .SH EXIT STATUS
 .TP
 .B 0
