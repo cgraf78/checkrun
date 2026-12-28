@@ -53,6 +53,13 @@ semantics run. The cross-surface contract is
 
 ## Test isolation
 
+- Each `*-test` file loads `test/lib/clean-env.sh` as its first command. It
+  starts the suite once more with listed variables only, a `HOME` below which
+  nothing can exist, no live tmux or Herdr server and, on Linux, no way to
+  become root. The file comes from `test-start/` of cgraf78/actions by
+  `consumer-ci/sync.sh`; never edit the copy. A variable that the tests need
+  belongs into `test/lib/clean-env.conf`. CI refuses a changed copy and a suite
+  that does not load it first.
 - `test/checkrun-test` unsets `BASH_ENV` and `ENV`. `test/helpers.sh` points
   `CHECKRUN_CONFIG_DIR` at a temp dir and drops the `CHECKRUN_*` knobs that
   redirect a run (it keeps `CHECKRUN_PYTHON`). New suites source it.

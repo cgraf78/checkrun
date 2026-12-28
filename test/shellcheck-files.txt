@@ -22,6 +22,7 @@ program	share/checkrun/shell.sh
 program	test/checkrun-test
 program	test/fixtures/surfaces.sh
 program	test/helpers.sh
+program	test/lib/clean-env.sh
 program	test/run-suites
 program	test/suites/autoformat-test
 program	test/suites/autolint-cancellation-test

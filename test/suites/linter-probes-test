@@ -12,6 +12,9 @@
 # this suite assigns those contract variables without reading them back.
 # shellcheck disable=SC2034
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 

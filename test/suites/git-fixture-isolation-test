@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Verify that a suite can run from a Git hook without writing to its repository.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -euo pipefail
 
 test_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)

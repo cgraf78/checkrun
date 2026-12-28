@@ -18,7 +18,7 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: cgraf78/actions/.github/workflows/mise-lock-refresh.yml@57ea1bff0ce88449d155b9d26de013c8ee3331d3
+    uses: cgraf78/actions/.github/workflows/mise-lock-refresh.yml@0a99445753db1fe6edc6136397c5c00bb0137bc9
     with:
       project_name: Checkrun
       mise_config_file: .github/mise/checkrun-ci.toml

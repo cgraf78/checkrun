@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # install-test — checkout-backed installation and artifact-drift contract.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -euo pipefail
 
 test_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)
