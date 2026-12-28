@@ -172,6 +172,8 @@ if '    - cron: "0 8 * * 1"' not in update_workflow:
     raise AssertionError("Mise refresh must retain its weekly Monday schedule")
 if "  workflow_dispatch:" not in update_workflow:
     raise AssertionError("Mise refresh must remain manually dispatchable")
+if "    inputs:\n      take_now:\n" not in update_workflow:
+    raise AssertionError("Mise refresh must let an urgent fix through by hand")
 if update_workflow.count("permissions: {}") != 1:
     raise AssertionError("Mise refresh must deny permissions by default")
 
@@ -191,6 +193,7 @@ for contract in [
         "      verify_command: python3 .github/scripts/verify_mise_lock.py "
         ".github/mise/checkrun-ci.toml .github/mise/mise.lock"
     ),
+    "      take_now: ${{ inputs.take_now }}",
     "      deploy_key: ${{ secrets.CHECKRUN_MISE_REFRESH_DEPLOY_KEY }}",
 ]:
     if contract not in refresh_job:

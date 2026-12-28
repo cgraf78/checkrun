@@ -71,7 +71,9 @@ semantics run. The cross-surface contract is
   move together, only via `consumer-ci/sync.sh`.
 - `test/suites/ci-toolchain-test` pins text in all four workflows and the
   mise lock; edit it together with any workflow change.
-- Don't hand-edit `.github/mise/mise.lock`. A weekly bot refreshes it, and
+- Don't hand-edit `.github/mise/mise.lock`. A weekly bot refreshes it
+  with releases that are at least seven days old; for an urgent security fix run
+  `gh workflow run update-mise-lock.yml -f take_now=TOOL` with its config name.
   `python3 .github/scripts/verify_mise_lock.py .github/mise/checkrun-ci.toml .github/mise/mise.lock`
   verifies it.
 - `retry-infrastructure.yml` triggers on the workflow named `Tests`; don't
