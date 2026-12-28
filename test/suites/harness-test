@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Verify the isolation and accounting that every other suite relies on.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 
@@ -95,6 +98,7 @@ for name in CHECKRUN_SCHEMA_ASSOCIATIONS CHECKRUN_REGISTRY \
   CHECKRUN_SCHEMA_LINT_UV_FETCH_TIMEOUT_SECONDS; do
   _assert_contains "isolation: $name is dropped" "$name=unset" "$probe_output"
 done
+_assert_contains "isolation: HOME is private" "$_TEST_TMP_ROOT/" "$HOME/"
 _assert_contains "isolation: config directory is private" \
   "config=private" "$probe_output"
 _assert_eq "isolation: startup file is sourced only by the first start" \
@@ -106,6 +110,7 @@ _assert_eq "isolation: startup file is sourced only by the first start" \
 mkdir -p "$fixture/aggregate/suites"
 cp "$CHECKRUN_TEST_DIR/checkrun-test" "$CHECKRUN_TEST_DIR/run-suites" \
   "$fixture/aggregate/"
+cp -R "$CHECKRUN_TEST_DIR/lib" "$fixture/aggregate/lib"
 cat >"$fixture/aggregate/suites/probe-test" <<'EOF'
 #!/usr/bin/env bash
 printf 'BASH_ENV=%s\n' "${BASH_ENV-unset}" >"$CHECKRUN_HARNESS_PROBE_LOG"

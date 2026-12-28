@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Exercise cancellation of project analyzers through the public verify command.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -uo pipefail
 
 test_dir=$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)

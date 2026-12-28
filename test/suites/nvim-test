@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # nvim-test — verify Checkrun's optional Neovim protocol adapters.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -euo pipefail
 
 CHECKRUN_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Verify that the PATH-visible command surface has manual pages.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 

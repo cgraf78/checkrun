@@ -2,6 +2,9 @@
 # Verify that tools which mise manages start without its shims, and that the
 # shims stay in charge wherever their answer can differ.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 

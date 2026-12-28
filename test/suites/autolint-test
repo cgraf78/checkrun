@@ -6,6 +6,9 @@
 #
 # Usage: autolint-test
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 
@@ -14,11 +17,11 @@ export NO_COLOR=1
 # to the repo-local manifest; local runs usually inherit the user's superset.
 # On macOS, brew binaries are signed and must take priority over
 # unsigned mise downloads that macOS Gatekeeper kills.
-[ -d "$HOME/.local/share/mise/shims" ] &&
-  PATH="$HOME/.local/share/mise/shims:$PATH"
+[ -d "$TEST_HOST_HOME/.local/share/mise/shims" ] &&
+  PATH="$TEST_HOST_HOME/.local/share/mise/shims:$PATH"
 [ -d "/opt/homebrew/bin" ] &&
   PATH="/opt/homebrew/bin:$PATH"
-: "${MISE_GLOBAL_CONFIG_FILE:=$HOME/.config/mise/config.toml}"
+: "${MISE_GLOBAL_CONFIG_FILE:=$TEST_HOST_HOME/.config/mise/config.toml}"
 export MISE_GLOBAL_CONFIG_FILE
 
 CHECKRUN_TEST_DIR="$(CDPATH='' cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd -P)"

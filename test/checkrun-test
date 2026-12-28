@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Run all repo-owned checkrun test suites.
 
+# shellcheck source=lib/clean-env.sh
+. "$(dirname "$0")/lib/clean-env.sh" || exit 1
+
 set -euo pipefail
 # Start every suite without sourcing the developer's Bash startup file.
 # helpers.sh also restarts a suite that still inherits one, but suites that

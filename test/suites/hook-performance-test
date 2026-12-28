@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Guard the startup shape and latency of Checkrun's edit-hook no-op path.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 

@@ -313,6 +313,26 @@ if [[ -z "$_TEST_TMP_ROOT" || ! -d "$_TEST_TMP_ROOT" ]]; then
 fi
 CLEANUP_DIRS+=("$_TEST_TMP_ROOT")
 
+# clean-env.sh leaves a HOME below which nothing can exist, and uv and mise fail
+# there. Suites that need more than an empty one call _mock_home.
+if [[ $HOME == /dev/null/* ]]; then
+  export HOME=$_TEST_TMP_ROOT/home
+  mkdir "$HOME" || exit 1
+fi
+# Schema checks take their Python modules from uv. With the cache that is already
+# there, they start without a download. Always name one: without HOME, which some
+# cases take away, uv asks the account for its home.
+if [[ -z ${UV_CACHE_DIR:-} ]]; then
+  UV_CACHE_DIR=$_TEST_TMP_ROOT/uv-cache
+  [[ ! -d ${TEST_HOST_HOME:-/nonexistent}/.cache/uv ]] || UV_CACHE_DIR=$TEST_HOST_HOME/.cache/uv
+fi
+export UV_CACHE_DIR
+# `nvim` on PATH can be a launcher that needs the home of whoever runs this, which
+# no test has. Prefer the editor that it starts.
+if [[ -x ${TEST_HOST_HOME:-/nonexistent}/.local/share/neovim/neovim/bin/nvim ]]; then
+  PATH=$TEST_HOST_HOME/.local/share/neovim/neovim/bin:$PATH
+fi
+
 _tmpdir() {
   local d
   d=$(mktemp -d "$_TEST_TMP_ROOT/tmp.XXXXXX") || {
@@ -433,9 +453,7 @@ trap _cleanup EXIT
 # this, any suite that runs a public command without its own override reads
 # the developer's live ~/.config/checkrun (ignore lists, tool fallbacks,
 # associations.json), so local results depend on dotfiles state that CI
-# runners never have. CHECKRUN_CONFIG_DIR is the narrowest knob: redirecting
-# HOME or XDG_CONFIG_HOME would also hide mise, git, and tool configs the
-# suites rely on. Caller overrides are dropped so an exported value from the
+# runners never have. Caller overrides are dropped so an exported value from the
 # developer's shell cannot leak in either. Suites that exercise HOME/XDG
 # resolution itself opt out per command with CHECKRUN_CONFIG_DIR=''.
 # _tmpdir's exit only leaves the substitution subshell; an empty value would

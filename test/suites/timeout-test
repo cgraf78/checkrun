@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
 # Verify the macOS-compatible timeout fallback without GNU coreutils on PATH.
 
+# shellcheck source=../lib/clean-env.sh
+. "$(dirname "$0")/../lib/clean-env.sh" || exit 1
+
 set -o pipefail
 export NO_COLOR=1
 
