@@ -4,6 +4,11 @@ on:
   schedule:
     - cron: "0 8 * * 1"
   workflow_dispatch:
+    inputs:
+      take_now:
+        description: Tools that skip the seven-day wait, for an urgent security fix (names as in the config, separated by commas)
+        type: string
+        default: ""
 
 permissions: {}
 
@@ -13,11 +18,12 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
-    uses: cgraf78/actions/.github/workflows/mise-lock-refresh.yml@90e8fbca21705659b3b5a50709310c0e4ee476c6
+    uses: cgraf78/actions/.github/workflows/mise-lock-refresh.yml@57ea1bff0ce88449d155b9d26de013c8ee3331d3
     with:
       project_name: Checkrun
       mise_config_file: .github/mise/checkrun-ci.toml
       mise_lock_file: .github/mise/mise.lock
+      take_now: ${{ inputs.take_now }}
       verify_command: python3 .github/scripts/verify_mise_lock.py .github/mise/checkrun-ci.toml .github/mise/mise.lock
     secrets:
       deploy_key: ${{ secrets.CHECKRUN_MISE_REFRESH_DEPLOY_KEY }}
