@@ -24,7 +24,7 @@ jobs:
     # SHA bump rather than as silent drift on a mutable branch.
     # The ref is generated from .github/cgraf78-actions.lock by the provider's
     # consumer-ci/sync.sh; do not update this literal independently.
-    uses: cgraf78/actions/.github/workflows/shell-ci.yml@0a99445753db1fe6edc6136397c5c00bb0137bc9
+    uses: cgraf78/actions/.github/workflows/shell-ci.yml@a016b9eaf1f10ab465a18ab565672e46febd9b0b
     with:
       # The pull request already ran macOS on the files that a merge pushes.
       macos-on-main: when-changed
@@ -59,14 +59,14 @@ jobs:
         with:
           persist-credentials: false
       - name: Install Checkrun prerequisites
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@0a99445753db1fe6edc6136397c5c00bb0137bc9
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a016b9eaf1f10ab465a18ab565672e46febd9b0b
         with:
           matrix-name: ${{ matrix.name }}
           setup: checkrun
       # The named Checkrun setup supplies yq and Python. Only the generic
       # setup installs profiles such as the shared tmux build.
       - name: Install the pinned tmux build
-        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@0a99445753db1fe6edc6136397c5c00bb0137bc9
+        uses: cgraf78/actions/.github/actions/shell-ci-prereqs@a016b9eaf1f10ab465a18ab565672e46febd9b0b
         with:
           matrix-name: ${{ matrix.name }}
           setup: none
@@ -109,4 +109,4 @@ jobs:
       # files, so `.github/cgraf78-actions.lock` cannot be interpolated. This gate
       # verifies every unavoidable cgraf78/actions literal still matches that
       # single reviewed dependency decision.
-      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@0a99445753db1fe6edc6136397c5c00bb0137bc9
+      - uses: cgraf78/actions/.github/actions/verify-consumer-sync@a016b9eaf1f10ab465a18ab565672e46febd9b0b
