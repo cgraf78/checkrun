@@ -587,7 +587,8 @@ chain contains `compile_commands.json` or `compile_flags.txt`. A nearby
 `.clang-tidy` configures rules once that compile context exists, but does not
 enable `clang-tidy` by itself. That keeps save-time editor lint quiet for
 standalone C/C++ files while still using project-owned rule and compile metadata
-when it exists.
+when it exists. Where no rule enables a check, which `clang-tidy` 23 calls an
+error, only compiler errors and warnings are reported.
 
 Broad project analyzers are intentionally not listed as file linters. Run them
 explicitly with `checkrun verify [PATH...]` or `--tool` filters:
