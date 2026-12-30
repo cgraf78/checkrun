@@ -175,6 +175,13 @@ _lint_clang_tidy() {
 
   out=$(clang-tidy --quiet ${args[@]+"${args[@]}"} "$file" 2>&1)
   tool_rc=$?
+  # Without rules that enable a check, `clang-tidy` 23 fails with its usage text. That
+  # names the option for this case, which versions before 17 do not have. Compiler messages
+  # are still reported. Keep in step with `run_clang_tidy` in verify.py.
+  if [ "$tool_rc" -ne 0 ] && [[ $out == *"no checks enabled"* && $out == *--allow-no-checks* ]]; then
+    out=$(clang-tidy --quiet --allow-no-checks ${args[@]+"${args[@]}"} "$file" 2>&1)
+    tool_rc=$?
+  fi
   if [ "$json" -eq 1 ]; then
     local parsed=1
     if [ -n "$out" ]; then

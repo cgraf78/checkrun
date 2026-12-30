@@ -562,6 +562,75 @@ _assert_not_contains "clang-tidy: .clang-tidy without compile context is skipped
 _assert_not_contains "clang-tidy: skips C++ files without metadata gate" \
   "$_cpp_unconfigured_root/no-config.cpp" "$(cat "$_clang_tidy_log")"
 
+# Without rules that enable a check, LLVM 23 fails with its usage text. The made-up one
+# does so, too, and knows the option for that unless it is an old version.
+_no_checks_mock=$(_mock_bin)
+cat >"$_no_checks_mock/clang-tidy" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "$*" >>"$NO_CHECKS_LOG"
+case " $* " in
+  *" --allow-no-checks "*) [ -z "$NO_CHECKS_ANSWER" ] || { printf '%s\n' "$NO_CHECKS_ANSWER" && exit 3; } ;;
+  *) printf '%s\n' "$NO_CHECKS_FIRST" >&2 && exit "${NO_CHECKS_FIRST_RC:-1}" ;;
+esac
+EOF
+chmod +x "$_no_checks_mock/clang-tidy"
+# Lint asks this one, too, and says so where it is missing.
+_no_typos=$(_mock_bin)
+printf '#!/bin/sh\n' >"$_no_typos/typos"
+chmod +x "$_no_typos/typos"
+_no_checks=$(_realpath_dir "$(_tmpdir)")
+: >"$_no_checks/compile_flags.txt"
+: >"$_no_checks/.clang-tidy"
+printf 'int main() {\n  return 0;\n}\n' >"$_no_checks/main.cpp"
+_no_checks_args="--quiet --config-file=$_no_checks/.clang-tidy -p=$_no_checks $_no_checks/main.cpp"
+_no_checks_text=$'Error: no checks enabled.\nUSAGE: clang-tidy\n  --allow-no-checks'
+# $1: what the first run says, $2: what the second one finds, then the command. Sets
+# `output` to the exit code and the output, and `runs` to the arguments of each run.
+_no_checks_run() {
+  local first=$1 answer=$2 rc=0
+  shift 2
+  : >"$_no_checks/log"
+  output=$(NO_CHECKS_LOG="$_no_checks/log" NO_CHECKS_FIRST="$first" NO_CHECKS_ANSWER="$answer" \
+    PATH="$_no_checks_mock:$_no_typos:$PATH" "$CHECKRUN" "$@" "$_no_checks/main.cpp" 2>&1) || rc=$?
+  output="$rc $output"
+  runs=$(<"$_no_checks/log")
+}
+for _format in "lint" "lint --json" "verify --tool clang-tidy" "verify --tool clang-tidy --json"; do
+  # shellcheck disable=SC2086 # The words of the command.
+  _no_checks_run "$_no_checks_text" "" $_format
+  _assert_eq "clang-tidy: no enabled check is no finding ($_format)" "0 " "$output"
+  _assert_eq "clang-tidy: the second run gets the same arguments ($_format)" \
+    "$_no_checks_args"$'\n'"${_no_checks_args/--quiet/--quiet --allow-no-checks}" \
+    "${runs/--allow-no-checks --quiet/--quiet --allow-no-checks}"
+  # shellcheck disable=SC2086
+  _no_checks_run "$_no_checks_text" "$_no_checks/main.cpp:1:5: error: broken [clang-diagnostic-error]" $_format
+  _assert_contains "clang-tidy: a compiler error is still one ($_format)" "clang-diagnostic-error" "$output"
+  # shellcheck disable=SC2086
+  _no_checks_run "$_no_checks_text" "crashed" $_format
+  _assert_contains "clang-tidy: a second run that fails is a failure ($_format)" "3 " "$output"
+  for _text in "Error: no checks enabled." "main.cpp: --allow-no-checks"; do
+    # shellcheck disable=SC2086
+    _no_checks_run "$_text" "" $_format
+    _assert_eq "clang-tidy: it fails and runs once for '$_text' ($_format)" "1 $_no_checks_args" "${output%% *} $runs"
+  done
+  # shellcheck disable=SC2086
+  NO_CHECKS_FIRST_RC=0 _no_checks_run "$_no_checks_text" "" $_format
+  _assert_eq "clang-tidy: after a success it does not run again ($_format)" "$_no_checks_args" "$runs"
+done
+rm "$_no_checks/.clang-tidy"
+if command -v clang-tidy >/dev/null 2>&1; then
+  for _rules in "" "HeaderFilterRegex: '.*'"; do
+    [ -z "$_rules" ] || printf '%s\n' "$_rules" >"$_no_checks/.clang-tidy"
+    for _format in "lint --json" "verify --tool clang-tidy --json"; do
+      # shellcheck disable=SC2086
+      output=$(PATH="$_no_typos:$PATH" "$CHECKRUN" $_format "$_no_checks/main.cpp" 2>&1) || output="failed: $output"
+      _assert_eq "clang-tidy: the installed one accepts a clean file ($_format, rules: ${_rules:-none})" "" "$output"
+    done
+  done
+else
+  _skip "clang-tidy: the installed one accepts a clean file" "clang-tidy is not installed"
+fi
+
 : >"$_clang_tidy_log"
 set +e
 CLANG_TIDY_LOG="$_clang_tidy_log" PATH="$_clang_tidy_mock:$PATH" \

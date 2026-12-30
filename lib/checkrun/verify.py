@@ -1036,12 +1036,19 @@ def run_clang_tidy(files: list[Path], json_mode: bool) -> int:
         args = _clang_tidy_args(file)
         if not args:
             continue
-        proc = _run_command(
-            ["clang-tidy", *args, str(file)],
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-        )
-        output = "\n".join(item for item in (proc.stdout, proc.stderr) if item)
+        # Without rules that enable a check, `clang-tidy` 23 fails with its usage text.
+        # That names the option for this case, which versions before 17 do not have.
+        # Compiler messages are still reported. Keep in step with `_lint_clang_tidy`.
+        for option in ([], ["--allow-no-checks"]):
+            proc = _run_command(
+                ["clang-tidy", *option, *args, str(file)],
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+            )
+            output = "\n".join(item for item in (proc.stdout, proc.stderr) if item)
+            no_checks = "no checks enabled" in output and "--allow-no-checks" in output
+            if proc.returncode == 0 or not no_checks:
+                break
         diagnostics = _parse_clang_tidy_text(file, output)
         if json_mode:
             for diagnostic in diagnostics:
