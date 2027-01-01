@@ -56,6 +56,7 @@ PY
 chmod +x "$mock_bin/govulncheck"
 
 if python3 - "$test_dir/../bin/checkrun" "$fixture" "$mock_bin" <<'PY'
+import contextlib
 import os
 import signal
 import subprocess
@@ -119,7 +120,21 @@ def kill_group(group):
         pass
 
 
-def verify(label, signum, *, json_mode=False, stubborn=False):
+def analyzer_groups(root):
+    """List the groups of the recorded analyzer and child that still run.
+
+    `python3` may be a launcher that runs the interpreter as its child. Then the
+    launcher leads the group, not the analyzer that recorded itself.
+    """
+    groups = set()
+    if (root / "pids").exists():
+        for pid in map(int, (root / "pids").read_text().split()):
+            with contextlib.suppress(ProcessLookupError):
+                groups.add(os.getpgid(pid))
+    return groups
+
+
+def verify(label, signum, *, json_mode=False, stubborn=False, limit=3):
     root = fixture / label
     root.mkdir()
     (root / "go.mod").write_text("module example.invalid/verify-cancel\ngo 1.23\n")
@@ -142,23 +157,43 @@ def verify(label, signum, *, json_mode=False, stubborn=False):
               f"{label} analyzer and child")
         pids = tuple(map(int, (root / "pids").read_text().split()))
         proc.send_signal(signum)
-        stdout, stderr = proc.communicate(timeout=3)
+        stdout, stderr = proc.communicate(timeout=limit)
         assert proc.returncode == 128 + signum, (label, proc.returncode, stderr)
         assert stdout == "", (label, stdout)
         assert int((root / "delivered").read_text()) == signum
         until(lambda: not any(map(exists, pids)), f"{label} reaping")
     finally:
-        if proc.poll() is None or any(map(exists, pids)):
-            for group in {proc.pid, *pids[:1]}:
-                kill_group(group)
-            proc.wait(timeout=3)
+        # After a failed case, Checkrun may still know an analyzer that has not
+        # recorded itself, so let it cancel first.
+        if proc.poll() is None:
+            proc.terminate()
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                proc.wait(timeout=3)
+        groups = analyzer_groups(root)
+        if proc.poll() is None:
+            groups.add(proc.pid)
+        for group in groups:
+            kill_group(group)
+        proc.wait(timeout=3)
         proc.stdout.close()
         proc.stderr.close()
+
+
+def check_failed_case():
+    """A case that fails while the analyzer runs must not leave it behind."""
+    try:
+        verify("failed-case", 0, limit=0.2)  # no signal, so Checkrun never ends
+    except subprocess.TimeoutExpired:
+        pids = tuple(map(int, (fixture / "failed-case/pids").read_text().split()))
+        until(lambda: not any(map(exists, pids)), "cleanup of the failed case")
+    else:
+        raise AssertionError("the case without a signal did not fail")
 
 
 verify("human-term", signal.SIGTERM)
 verify("json-int", signal.SIGINT, json_mode=True)
 verify("stubborn-hup", signal.SIGHUP, stubborn=True)
+check_failed_case()
 check_darwin_permission()
 PY
 then
